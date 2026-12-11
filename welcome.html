@@ -91,7 +91,6 @@
     import * as THREE from 'three';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-    import { clone } from 'three/addons/utils/SkeletonUtils.js';
 
     // =====================================================================
     //  settings
@@ -139,14 +138,16 @@
 
     async function load() {
 
-      // load one model and use a copy on either side
+      // load the left and right heads together
       const loader = new GLTFLoader();
       try {
 
-        const { scene: model } = await loader.loadAsync( '/head1.glb' );
-        const template = normalize( model );
-        heads.push( { group: template, side: - 1 } );
-        heads.push( { group: clone( template ), side: 1 } );
+        const [ left, right ] = await Promise.all( [
+          loader.loadAsync( '/head1.glb' ),
+          loader.loadAsync( '/head2.glb' ),
+        ] );
+        heads.push( { group: normalize( left.scene ), side: - 1 } );
+        heads.push( { group: normalize( right.scene ), side: 1 } );
         heads.forEach( ( h ) => scene.add( h.group ) );
         document.getElementById( 'status' ).remove();
         layout();

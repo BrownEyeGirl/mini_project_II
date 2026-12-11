@@ -37,6 +37,7 @@ const readBody = (req) => new Promise((resolve, reject) => {
 const staticFiles = {
   "/p5ml.js": ["p5ml.js", "text/javascript; charset=utf-8"],
   "/head1.glb": ["heads/head1.glb", "model/gltf-binary"],
+  "/head2.glb": ["heads/head2.glb", "model/gltf-binary"],
   "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
 // allow both the short page routes and their html aliases

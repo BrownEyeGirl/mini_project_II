@@ -363,27 +363,32 @@ def save_generation(task_id):
     return jsonify(shop_url=shop_url)
 
 
-@app.get("/head1.glb")
-def fallback_head():
-    return send_from_directory(ROOT / "heads", "head1.glb", mimetype="model/gltf-binary")
+@app.get("/<any(head1.glb,head2.glb):filename>")
+def welcome_head(filename):
+    return send_from_directory(ROOT / "heads", filename, mimetype="model/gltf-binary")
 
 
 @app.get("/api/shop-heads")
 def head_info():
     heads = []
-    # give every visitor one entry, including visitors who have no model yet
+    # include only visitors with a stored model
     for profile in mongo.db.sardines.find().sort("_id"):
         models = profile.get("models") or {}
-        head_id = "generated" if "generated" in models else profile.get("featured_head")
-        if head_id not in models:
-            head_id = next(
-                (key for key, model in models.items()
-                 if isinstance(model, dict) and (model.get("data") or model.get("file_id"))),
-                None,
-            )
-        # exclude binary model data and internal selection fields from the gallery list
-        fields = {key: value for key, value in profile.items() if key not in ("_id", "models", "featured_head")}
-        heads.append({"id": head_id, "ip": profile["_id"], "fields": fields})
+        # check the generated or featured model first, then try older models
+        for head_id in dict.fromkeys(("generated", profile.get("featured_head"), *models)):
+            model = models.get(head_id)
+            if not isinstance(model, dict):
+                continue
+            data = model.get("data")
+            file_id = model.get("file_id")
+            if not (isinstance(data, bytes) and data):
+                if not file_id or not mongo.db["head_assets.files"].find_one(
+                    {"_id": file_id, "length": {"$gt": 0}}, {"_id": 1}
+                ):
+                    continue
+            fields = {key: value for key, value in profile.items() if key not in ("_id", "models", "featured_head")}
+            heads.append({"id": head_id, "ip": profile["_id"], "fields": fields})
+            break
     return Response(dumps(heads), mimetype="application/json", headers={"Cache-Control": "no-store"})
 
 

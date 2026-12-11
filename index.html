@@ -294,7 +294,7 @@
 			const loader = new GLTFLoader();
 
 			try {
-				// pair each ip with its saved model or the shared placeholder
+				// pair each visitor with its saved model
 				const response = await fetch( {{ url_for('head_info') | tojson }} );
 				if ( ! response.ok ) throw new Error( 'Head information is unavailable.' );
 				const records = await response.json();
@@ -302,23 +302,22 @@
 					statusEl.textContent = 'No heads are stored in MongoDB yet.';
 					return;
 				}
-				let placeholder;
-				const loadPlaceholder = () => {
-					placeholder ??= loader.loadAsync( '/head1.glb' );
-					return placeholder;
-				};
-				headRecords = await Promise.all( records.map( async ( record ) => {
+				const loaded = await Promise.all( records.map( async ( record ) => {
 					const ownerPath = encodeURIComponent( record.ip );
 					const modelPath = ownerPath + '/' + encodeURIComponent( record.id );
-					const gltf = record.id
-						? await loader.loadAsync( '/api/shop-heads/' + modelPath + '/model.glb' )
-							.catch( error => {
-								console.error( error );
-								return loadPlaceholder();
-							} )
-						: await loadPlaceholder();
-					return { ...record, hash: '#info/' + ownerPath, template: normalize( SkeletonUtils.clone( gltf.scene ), HEAD_SIZE ) };
+					try {
+						const gltf = await loader.loadAsync( '/api/shop-heads/' + modelPath + '/model.glb' );
+						return { ...record, hash: '#info/' + ownerPath, template: normalize( SkeletonUtils.clone( gltf.scene ), HEAD_SIZE ) };
+					} catch ( error ) {
+						console.error( error );
+						return null;
+					}
 				} ) );
+				headRecords = loaded.filter( Boolean );
+				if ( ! headRecords.length ) {
+					statusEl.textContent = 'Could not load the heads from MongoDB.';
+					return;
+				}
 			} catch ( err ) {
 				console.error( err );
 				statusEl.textContent = 'Could not load the heads from MongoDB.';
