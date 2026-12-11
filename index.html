@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Shop</title>
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<!-- open the font connections early -->
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600&display=swap" rel="stylesheet">
+	<style>
+		/* shared colors and typography */
+		:root {
+			--bg: #ffffff;
+			--ink: #111;
+			--line: #3a3a3a;
+			--ui: 'Barlow Semi Condensed', 'Bahnschrift', 'DIN Alternate', 'Arial Narrow', sans-serif;
+		}
+		/* use border box sizing for the full screen views */
+		* { box-sizing: border-box; }
+		html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; color: var(--ink); }
+		canvas { display: block; }
+		button { font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+		/* ---------- shop (floating heads) ---------- */
+		#shop { position: fixed; inset: 0; transition: opacity .35s ease; }
+		/* center the loading message in the shop */
+		#status {
+			position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+			font: 14px/1.5 system-ui, sans-serif; color: #555; text-align: center;
+		}
+
+		/* ---------- product page ---------- */
+		#detail {
+			position: fixed; inset: 0; background: var(--bg);
+			display: grid; grid-template-columns: 1fr 1fr; align-items: center;
+			padding: 120px 60px 32px;  /* room for the title */
+			font-family: var(--ui); text-transform: uppercase;
+			opacity: 0; pointer-events: none; transition: opacity .35s ease;
+		}
+		/* enable interaction only on the active view */
+		#detail.open { opacity: 1; pointer-events: auto; }
+		#shop.hidden { opacity: 0; pointer-events: none; }
+
+		/* ---------- title across the top (both pages) ---------- */
+		
+		/* load the local font for the site title */
+		@font-face {
+			font-family: 'Bristol';
+			src: url('/bristol/Bristol.otf') format('opentype');
+			font-display: block;
+		}
+		/* just the letters on top of the page, no box behind them; the heads float behind it */
+		#site-title {
+			position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+			height: 104px; display: flex; align-items: center; justify-content: center;
+			/* let pointer events pass through the title */
+			background: none; pointer-events: none;
+			font-family: 'Bristol', cursive; font-size: 36px; font-weight: normal;
+			line-height: 1; margin: 0; white-space: nowrap;
+		}
+
+		/* small thin x, centred on the title's line and lined up with the panel's right edge */
+		#close {
+			position: fixed; top: 52px; right: 60px; z-index: 11;
+			width: 30px; height: 30px; margin-top: -15px;
+			display: none; align-items: center; justify-content: center;
+			color: #444; opacity: .7; transition: opacity .2s;
+		}
+		/* reveal the close button when the product view opens */
+		#detail.open #close { display: flex; }
+		#close:hover { opacity: 1; }
+		#close svg { width: 16px; height: 16px; }
+
+		/* fill the viewer with the interactive model canvas */
+		.viewer { position: relative; height: 100%; min-height: 320px; }
+		.viewer canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; cursor: grab; }
+		.viewer canvas:active { cursor: grabbing; }
+		/* anchor the control hint to the bottom of the viewer */
+		.hint {
+			position: absolute; bottom: 8px; left: 0; right: 0; text-align: center;
+			font-size: 11px; letter-spacing: .12em; color: #888;
+		}
+
+		/* constrain the product panel width on wide screens */
+		.panel-wrap { position: relative; justify-self: end; width: min(630px, 100%); }
+		/* put the blurred model behind the information panel */
+		#blur {
+			position: absolute; inset: 0; width: 100%; height: 100%;
+			filter: blur(22px); opacity: .55; pointer-events: none;
+		}
+		.panel { position: relative; border: 1px solid var(--line); border-radius: 2px; }
+		/* divide product details into rows with shared borders */
+		.row { border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
+		.row:first-child { border-top: 0; }
+		.title { padding: 18px 36px; font-size: 26px; font-weight: 500; }
+		.price { padding: 34px 36px; font-size: 20px; font-weight: 500; }
+		.desc { padding: 22px 36px; font-size: 10.5px; line-height: 1.25; font-weight: 500; display: block; }
+		.specs { padding: 20px 36px; font-size: 10px; line-height: 1.3; font-weight: 500; display: block; min-height: 86px; }
+		.specs div { margin: 0; }
+
+		/* keep the visitor notice visible along the bottom edge */
+		.visitor-notice {
+			position: fixed; bottom: 0; left: 0; right: 0; z-index: 12;
+			margin: 0; padding: 6px 12px; background: var(--bg);
+			font: 12px var(--ui); text-align: center;
+		}
+		/* distinguish the buttons that request visitor data */
+		.visitor-data button { text-decoration: underline; margin-right: 12px; }
+		.visitor-data p { margin: 6px 0 0; }
+
+		/* stack the product view and allow scrolling on smaller screens */
+		@media (max-width: 900px) {
+			html, body { overflow: auto; }
+			#site-title { font-size: 30px; height: 70px; }
+			#detail { position: absolute; min-height: 100%; grid-template-columns: 1fr; padding: 90px 18px 24px; gap: 12px; }
+			.viewer { height: 52vh; }
+			.panel-wrap { justify-self: stretch; }
+			#close { right: 14px; top: 35px; }
+		}
+	</style>
+</head>
+<body>
+	<h1 id="site-title">are we sharing too much?</h1>
+
+	<!-- place the visitor notice outside the two views -->
+	<p class="visitor-notice">This project saves click and tab activity by IP address and uses ipwho.is for approximate location and network details.</p>
+
+	<!-- shop: the floating heads -->
+	<div id="shop">
+		<div id="status">Loading heads…</div>
+	</div>
+
+	<!-- product page -->
+	<section id="detail" aria-hidden="true">
+		<!-- give the icon button an accessible name -->
+		<button id="close" aria-label="Back to home">
+			<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+				<path d="M2 2 L14 14 M14 2 L2 14"/>
+			</svg>
+		</button>
+
+		<!-- mount the product renderer above its controls hint -->
+		<div class="viewer" id="viewer">
+			<div class="hint">Drag to rotate · scroll to zoom</div>
+		</div>
+
+		<div class="panel-wrap">
+			<!-- use a separate canvas for the blurred backdrop -->
+			<canvas id="blur"></canvas>
+			<div class="panel">
+				<!-- fill the name and number when a product is selected -->
+				<div class="row title">
+					<span id="p-name"></span>
+					<span id="p-number"></span>
+				</div>
+				<div class="row price" id="p-price"></div>
+				<div class="row desc" id="p-desc"></div>
+				<div class="row specs" id="p-specs"></div>
+				<!-- store the visitor field templates on the buttons -->
+				<div class="row specs visitor-data">
+					<button type="button" data-text="Clicks {clicks}, tab leaves {tab_leaves}.">Activity</button>
+					<button type="button" data-text="Location {city}, {region}. Network {org}." data-footer="First visit {first_visit}.">Network</button>
+					<button type="button" data-text="Server RAM {ram_free_gb} of {ram_total_gb} GB free. Server disk {disk_free_gb} of {disk_total_gb} GB free.">Server stats</button>
+					<!-- announce changes to the visitor data and request status -->
+					<div aria-live="polite">
+						<p id="output"></p>
+						<p id="footer"></p>
+						<p id="personality"></p>
+					</div>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<script>
+		// send each event to flask, which increments the mongodb counter for this ip.
+		async function log(event) {
+			const response = await fetch("/log", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ event }),
+				// keep the activity request alive if the page is leaving
+				keepalive: true
+			});
+			if (!response.ok) throw new Error("Activity could not be saved.");
+		}
+
+		// capture the click before the button asks for its updated count.
+		let latestClick;
+		addEventListener("click", () => {
+			latestClick = log("clicks").catch(error => console.error(error));
+		}, { capture: true });
+
+		// count a tab leave when the document becomes hidden
+		document.addEventListener("visibilitychange", () => {
+			if (document.hidden) log("tab_leaves").catch(error => console.error(error));
+		});
+
+		// refresh the saved network details once per page load.
+		const locationRefresh = fetch("/location", { method: "POST" })
+			.catch(error => console.error(error));
+
+		// fill the selected button's placeholders with the latest visitor data.
+		const fill = (template, info) =>
+			template.replace(/\{(\w+)\}/g, (_, key) => info[key] ?? "?");
+
+		// track selection order so older responses cannot replace a newer result
+		let selection = 0;
+		document.querySelectorAll("button[data-text]").forEach(button => {
+			button.addEventListener("click", async () => {
+				const current = ++selection;
+				const output = document.getElementById("output");
+				const footer = document.getElementById("footer");
+				const personality = document.getElementById("personality");
+				// clear the previous selection while the request is in progress
+				output.textContent = "Loading visitor data…";
+				footer.textContent = "";
+				personality.textContent = "";
+
+				try {
+					// wait for the activity and network updates before reading the profile
+					await Promise.all([latestClick, locationRefresh]);
+					const response = await fetch("/info");
+					if (!response.ok) throw new Error("Visitor data unavailable.");
+					const info = await response.json();
+					// format the first visit using the browser locale
+					if (info.first_visit) {
+						info.first_visit = new Date(info.first_visit).toLocaleDateString();
+					}
+					// apply the response only if this selection is still current
+					if (current !== selection) return;
+					output.textContent = fill(button.dataset.text, info);
+					footer.textContent = fill(button.dataset.footer || "", info);
+				} catch (error) {
+					if (current === selection) output.textContent = error.message;
+					return;
+				}
+
+				// request the interpretation after the profile details are shown
+				personality.textContent = "Loading user assumptions…";
+				try {
+					const response = await fetch("/prompt");
+					if (!response.ok) throw new Error("Assumptions unavailable.");
+					const prompt = await response.text();
+					if (current === selection) personality.textContent = prompt;
+				// keep the profile details visible if the interpretation fails
+				} catch {
+					if (current === selection) personality.textContent = "Assumptions unavailable.";
+				}
+			});
+		});
+	</script>
+
+	<!-- map module imports for the shop renderer -->
+	<script type="importmap">
+	{
+		"imports": {
+			"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+			"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+		}
+	}
+	</script>
+
+	<script type="module">
+		// load the rendering, model, lighting, and orbit control modules
+		import * as THREE from 'three';
+		import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+		import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+		import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+		import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+
+		// =====================================================================
+		//  products: edit the text for each model here
+		// =====================================================================
+		// share the same specifications across the catalog
+		const SPECS = [ 'Height: 45 mm', 'Width: 33 mm', 'Thickness: 20 mm', '925 sterling silver weight: 40 g', 'Satin finish' ];
+		const PRODUCTS = [
+			{
+				// use the first head asset for the completed product entry
+				file: 'head1.glb',
+				name: 'Jacob Black',
+				number: '1401',
+				price: 299.99,
+				description: 'Keychain features Jacob Black, shaped by the rugged landscape of La Push. Detailed sculpting and hand-applied paint emphasize his raw strength, loyalty, and the inner conflict between instinct, friendship, and fate. When combined with Edward Cullen and Bella Swan, it completes the legendary love triangle at the core of the Twilight universe. An essential addition for completing the full collector set.',
+				specs: SPECS
+			},
+			{
+				// pair the second head file with its own catalog number
+				file: 'head2.glb',
+				name: 'Model two',          // <- change me
+				number: '1402',
+				price: 299.99,
+				description: 'Add the description for this model here.',
+				specs: SPECS
+			},
+			{
+				// pair the third head file with its own catalog number
+				file: 'head3.glb',
+				name: 'Model three',        // <- change me
+				number: '1403',
+				price: 299.99,
+				description: 'Add the description for this model here.',
+				specs: SPECS
+			}
+		];
+
+		// =====================================================================
+		//  shop settings
+		// =====================================================================
+		const COPIES_PER_HEAD = 40;   // 3 x 40 = 120 heads
+		const HEAD_SIZE = 0.25;       // base size of each head in world units
+		const SPEED = 0.1;            // same as 0.0001 * date.now() in the original, per second
+		const NEAR_DISTANCE = 1.2;    // how far from the camera a hovered head comes to rest
+		const NEAR_SCALE = 1.5;       // size of a hovered head when it is up close
+		const PULL_IN_SPEED = 4;      // how fast a hovered head comes forward
+		const PULL_OUT_SPEED = 2.5;   // how fast it goes back to its path
+		const AVOID_PADDING = 1.15;   // closest any head gets to a forward head (1 = just touching)
+		const AVOID_REACH = 2.2;      // how far out other heads start bending away (x the closest distance, min 1.6)
+		const AVOID_SMOOTHING = 5;    // how gently they follow that bend (lower = softer)
+
+		// ---------------------------------------------------------------------
+
+		// keep references to the loading message and both views
+		const statusEl = document.getElementById( 'status' );
+		const shopEl = document.getElementById( 'shop' );
+		const detailEl = document.getElementById( 'detail' );
+
+		// track the visible scene separately from its picking scene
+		let camera, scene, pickingScene, renderer, pickingTexture;
+		let templates = [];
+		let mouseX = 0, mouseY = 0;
+		let windowHalfX = window.innerWidth / 2;
+		let windowHalfY = window.innerHeight / 2;
+
+		// start with the pointer outside the shop canvas
+		const pointer = new THREE.Vector2( - 1, - 1 );  // -1 = pointer not on the canvas
+		const heads = [];
+		const pickingData = new Map();                  // id -> head
+		let hovered = null;
+		const clock = new THREE.Clock();
+
+		// scratch objects reused every frame
+		const Y_AXIS = new THREE.Vector3( 0, 1, 0 );
+		const pathPos = new THREE.Vector3();
+		const nearPos = new THREE.Vector3();
+		const toHead = new THREE.Vector3();
+		const rayDir = new THREE.Vector3();
+		const perp = new THREE.Vector3();
+		const targetOffset = new THREE.Vector3();
+		// reuse the rotation helpers across heads
+		const spinQuat = new THREE.Quaternion();
+		const faceHelper = new THREE.Object3D();
+		const easeInOut = ( x ) => x * x * ( 3 - 2 * x );
+
+		init();
+
+		// load the head models and start the shop scene
+		async function init() {
+
+			// aim the shop camera toward the center of the floating models
+			camera = new THREE.PerspectiveCamera( 60, window.innerWidth / window.innerHeight, 0.01, 100 );
+			camera.position.z = 3;
+			camera.focalLength = 3;
+
+			scene = new THREE.Scene();
+			scene.background = new THREE.Color( 0xffffff );
+
+			// use black for empty pixels in the picking scene
+			pickingScene = new THREE.Scene();
+			pickingScene.background = new THREE.Color( 0x000000 );
+
+			// size the visible renderer to the viewport and display density
+			renderer = new THREE.WebGLRenderer( { antialias: true } );
+			renderer.setPixelRatio( window.devicePixelRatio );
+			renderer.setSize( window.innerWidth, window.innerHeight );
+			renderer.toneMapping = THREE.ACESFilmicToneMapping;
+			shopEl.prepend( renderer.domElement );
+
+			// add environment lighting for the head materials
+			const pmrem = new THREE.PMREMGenerator( renderer );
+			scene.environment = pmrem.fromScene( new RoomEnvironment(), 0.04 ).texture;
+			scene.add( new THREE.HemisphereLight( 0xffffff, 0xbbbbbb, 0.6 ) );
+
+			// store just the pixel needed for hover detection
+			pickingTexture = new THREE.WebGLRenderTarget( 1, 1 );
+
+			const loader = new GLTFLoader();
+			let models;
+			try {
+				// load all the catalog assets in parallel
+				models = await Promise.all( PRODUCTS.map( ( p ) => loader.loadAsync( p.file ) ) );
+			} catch ( err ) {
+				// keep the loading message visible if any model fails
+				console.error( err );
+				statusEl.innerHTML = 'Could not load ' + PRODUCTS.map( p => p.file ).join( ', ' ) + '.<br>' +
+					'Put them in the same folder as this page and open it through a local server<br>' +
+					'(for example <code>npx serve</code> or <code>python -m http.server</code>).';
+				return;
+			}
+			statusEl.remove();
+
+			// normalize each source scene before making display copies
+			templates = models.map( ( gltf ) => normalize( gltf.scene, HEAD_SIZE ) );
+
+			let index = 0;
+			templates.forEach( ( template, modelIndex ) => {
+
+				for ( let c = 0; c < COPIES_PER_HEAD; c ++ ) {
+
+					// vary each copy's starting position and scale
+					const object = SkeletonUtils.clone( template );
+					object.position.set( Math.random() * 10 - 5, Math.random() * 10 - 5, Math.random() * 10 - 5 );
+					const baseScale = Math.random() * 2 + 1;
+					object.scale.setScalar( baseScale );
+					scene.add( object );
+
+					// match each visible head to its color coded picker
+					const id = index + 1; // 0 is reserved for "nothing"
+					const picker = makePicker( template, id );
+					pickingScene.add( picker );
+
+					// store the depth, spin, and hover state for each copy
+					const head = {
+						object, picker, index, modelIndex, baseScale,
+						z: object.position.z,
+						t: 0,
+						angle: Math.random() * Math.PI * 2,
+						spin: ( Math.random() - 0.5 ) * 1.2,
+						pull: 0,
+						offset: new THREE.Vector3(),
+						// give exact overlaps an initial direction to move apart
+						avoidDir: new THREE.Vector3( Math.random() - 0.5, Math.random() - 0.5, 0 ).normalize()
+					};
+					heads.push( head );
+					pickingData.set( id, head );
+					index ++;
+
+				}
+
+			} );
+
+			// use document movement for parallax and canvas movement for picking
+			document.addEventListener( 'mousemove', onDocumentMouseMove );
+			renderer.domElement.addEventListener( 'pointermove', onPointerMove );
+			renderer.domElement.addEventListener( 'pointerleave', () => pointer.set( - 1, - 1 ) );
+			renderer.domElement.addEventListener( 'click', onClick );
+			// resize the shop renderer when the viewport changes
+			window.addEventListener( 'resize', onWindowResize );
+
+			initDetail();
+
+			// open a product straight away if the address has #product/n
+			window.addEventListener( 'popstate', routeFromHash );
+			routeFromHash();
+
+		}
+
+		// center a model and scale it so its largest side equals `size`
+		function normalize( root, size ) {
+
+			// measure the model bounds to find its center and largest dimension
+			const box = new THREE.Box3().setFromObject( root );
+			const dims = box.getSize( new THREE.Vector3() );
+			const center = box.getCenter( new THREE.Vector3() );
+			const s = size / Math.max( dims.x, dims.y, dims.z );
+
+			root.position.sub( center ).multiplyScalar( s );
+			root.scale.multiplyScalar( s );
+
+			// wrap the centered model so copies can be transformed independently
+			const wrapper = new THREE.Group();
+			wrapper.add( root );
+			return wrapper;
+
+		}
+
+		// a copy of the head where every mesh is drawn in one flat id color
+		function makePicker( template, id ) {
+
+			const picker = SkeletonUtils.clone( template );
+			// encode the numeric identifier in three color channels
+			const color = new THREE.Color().setRGB(
+				( ( id >> 16 ) & 255 ) / 255,
+				( ( id >> 8 ) & 255 ) / 255,
+				( id & 255 ) / 255,
+				THREE.LinearSRGBColorSpace
+			);
+
+			// replace mesh materials with a flat picking color
+			picker.traverse( ( child ) => {
+
+				if ( child.isMesh ) {
+
+					const side = Array.isArray( child.material ) ? child.material[ 0 ].side : child.material.side;
+					child.material = new THREE.MeshBasicMaterial( { color, side } );
+
+				}
+
+			} );
+
+			// update picker transforms manually during the animation loop
+			picker.matrixAutoUpdate = false;
+			return picker;
+
+		}
+
+		// keep the camera and shop canvas aligned on resize
+		function onWindowResize() {
+
+			windowHalfX = window.innerWidth / 2;
+			windowHalfY = window.innerHeight / 2;
+
+			camera.aspect = window.innerWidth / window.innerHeight;
+			camera.updateProjectionMatrix();
+
+			renderer.setSize( window.innerWidth, window.innerHeight );
+
+		}
+
+		// measure mouse movement relative to the viewport center
+		function onDocumentMouseMove( event ) {
+
+			mouseX = ( event.clientX - windowHalfX ) / 100;
+			mouseY = ( event.clientY - windowHalfY ) / 100;
+
+		}
+
+		// save the pointer in screen coordinates for pixel picking
+		function onPointerMove( event ) {
+
+			pointer.x = event.clientX;
+			pointer.y = event.clientY;
+
+		}
+
+		// use the hovered copy to open its catalog entry
+		function onClick() {
+
+			if ( hovered ) openProduct( hovered.modelIndex );
+
+		}
+
+		// ---------------------------------------------------------------------
+		//  shop loop
+		// ---------------------------------------------------------------------
+		function animateShop() {
+
+			// cap elapsed time after a pause to avoid large animation jumps
+			const dt = Math.min( clock.getDelta(), 0.1 );
+
+			// mouse parallax, paused while a head is hovered so it doesn't slide out from under the cursor
+			if ( ! hovered ) {
+
+				camera.position.x += ( mouseX - camera.position.x ) * 0.05;
+				camera.position.y += ( - mouseY - camera.position.y ) * 0.05;
+				camera.lookAt( scene.position );
+
+			}
+
+			// ease each head toward or away from the camera
+			for ( const head of heads ) {
+
+				if ( head === hovered ) {
+
+					head.pull = Math.min( 1, head.pull + dt * PULL_IN_SPEED );
+
+				} else {
+
+					head.pull = Math.max( 0, head.pull - dt * PULL_OUT_SPEED );
+
+					// resume the path and spin after the head has returned
+					if ( head.pull === 0 ) {
+
+						head.t += dt * SPEED;
+						head.angle += dt * head.spin;
+
+					}
+
+				}
+
+				const obj = head.object;
+
+				// derive the looping path from each head's time, index, and depth
+				pathPos.set(
+					5 * Math.cos( head.t + head.index ),
+					5 * Math.sin( head.t + head.index * 1.1 ),
+					head.z
+				);
+				spinQuat.setFromAxisAngle( Y_AXIS, head.angle );
+
+				// blend the path transform with the close up pose
+				if ( head.pull > 0 ) {
+
+					const k = easeInOut( head.pull );
+
+					// keep the head along its original sightline as it comes forward
+					toHead.subVectors( pathPos, camera.position );
+					const dist = toHead.length();
+					nearPos.copy( camera.position ).addScaledVector( toHead.normalize(), Math.min( dist, NEAR_DISTANCE ) );
+
+					// aim the close up pose at the camera
+					faceHelper.position.copy( nearPos );
+					faceHelper.lookAt( camera.position );
+
+					// ease position, rotation, and scale together
+					obj.position.lerpVectors( pathPos, nearPos, k );
+					obj.quaternion.slerpQuaternions( spinQuat, faceHelper.quaternion, k );
+					obj.scale.setScalar( THREE.MathUtils.lerp( head.baseScale, NEAR_SCALE, k ) );
+
+				} else {
+
+					// use the normal orbit pose when the pull has finished
+					obj.position.copy( pathPos );
+					obj.quaternion.copy( spinQuat );
+					obj.scale.setScalar( head.baseScale );
+
+				}
+
+			}
+
+			// move nearby heads aside after calculating the base poses
+			avoidPulledHeads( dt );
+
+			for ( const head of heads ) {
+
+				// sync each picking mesh to its visible head after avoidance
+				head.object.updateMatrixWorld();
+				head.picker.matrix.copy( head.object.matrixWorld );
+				head.picker.updateMatrixWorld( true );
+
+			}
+
+			// update hover before drawing the visible scene
+			pick();
+
+			renderer.render( scene, camera );
+
+		}
+
+		// other heads flow around a forward head like water around a stone.
+		// seen from the camera, everything inside a soft ring around the forward head is
+		// gently squeezed outward: heads far out barely move, heads closer in bend more,
+		// and nothing ever reaches the head itself. because the bend starts well before
+		// contact and has no sudden edges, there is no visible "bump" or repel.
+		function avoidPulledHeads( dt ) {
+
+			// treat heads moving forward or back as obstacles while their pull is active
+			const obstacles = heads.filter( ( h ) => h.pull > 0 );
+			const smoothing = 1 - Math.exp( - dt * AVOID_SMOOTHING );
+			const reach = Math.max( 1.6, AVOID_REACH );
+
+			// start each head with a fresh avoidance target
+			for ( const head of heads ) {
+
+				targetOffset.set( 0, 0, 0 );
+
+				if ( head.pull === 0 ) {
+
+					for ( const ob of obstacles ) {
+
+						const k = easeInOut( ob.pull );
+
+						// measure distance along the sightline to the forward head
+						rayDir.subVectors( ob.object.position, camera.position );
+						const obDist = rayDir.length();
+						rayDir.divideScalar( obDist );
+
+						// project the other head onto that sightline
+						toHead.subVectors( head.object.position, camera.position );
+						const along = toHead.dot( rayDir );
+						if ( along <= 0 ) continue;
+
+						// use the perpendicular component to measure sideways separation
+						perp.copy( toHead ).addScaledVector( rayDir, - along );
+						const side = perp.length();
+
+						// combine both head sizes to estimate the clearance
+						const obRadius = ob.object.scale.x * HEAD_SIZE * 0.5;
+						const myRadius = head.baseScale * HEAD_SIZE * 0.5;
+						const inner = ( along * ( obRadius / obDist ) + myRadius ) * AVOID_PADDING * k;
+						const outer = inner * reach;
+						if ( inner < 1e-5 || side >= outer ) continue;
+
+						// sideways direction; remembered so a head right on the line doesn't flip sides
+						if ( side > 1e-3 ) {
+
+							head.avoidDir.copy( perp ).divideScalar( side );
+
+						} else {
+
+							head.avoidDir.addScaledVector( rayDir, - head.avoidDir.dot( rayDir ) ).normalize();
+
+						}
+
+						// smooth remap of the sideways distance: [0, outer] -> [inner, outer]
+						// matches the original distance and speed at the outer edge, so the bend fades in
+						const u = side / outer;
+						const ri = inner / outer;
+						const newSide = outer * ( ri + ( 2 - 3 * ri ) * u * u + ( 2 * ri - 1 ) * u * u * u );
+
+						targetOffset.addScaledVector( head.avoidDir, newSide - side );
+
+					}
+
+				}
+
+				// ease the offset toward the current target and add it to the path
+				head.offset.lerp( targetOffset, smoothing );
+				head.object.position.add( head.offset );
+
+			}
+
+		}
+
+		// gpu picking, as in webgl_interactive_cubes_gpu
+		function pick() {
+
+			// clear hover when the pointer leaves the canvas
+			if ( pointer.x < 0 || pointer.y < 0 ) {
+
+				setHovered( null );
+				return;
+
+			}
+
+			// convert the pointer to device pixels and render only that part of the view
+			const dpr = window.devicePixelRatio;
+			camera.setViewOffset(
+				renderer.domElement.width, renderer.domElement.height,
+				pointer.x * dpr | 0, pointer.y * dpr | 0,
+				1, 1
+			);
+
+			// disable tone mapping so the picking color remains exact
+			const toneMapping = renderer.toneMapping;
+			renderer.toneMapping = THREE.NoToneMapping;
+			renderer.setRenderTarget( pickingTexture );
+			renderer.render( pickingScene, camera );
+			renderer.setRenderTarget( null );
+			renderer.toneMapping = toneMapping;
+
+			// restore the full camera view before the visible render
+			camera.clearViewOffset();
+
+			const pixelBuffer = new Uint8Array( 4 );
+			renderer.readRenderTargetPixels( pickingTexture, 0, 0, 1, 1, pixelBuffer );
+
+			// decode the color back into a head identifier
+			const id = ( pixelBuffer[ 0 ] << 16 ) | ( pixelBuffer[ 1 ] << 8 ) | pixelBuffer[ 2 ];
+			setHovered( pickingData.get( id ) || null );
+
+		}
+
+		// update the cursor when the hovered head changes
+		function setHovered( head ) {
+
+			if ( head === hovered ) return;
+			hovered = head;
+			renderer.domElement.style.cursor = head ? 'pointer' : 'default';
+
+		}
+
+		// ---------------------------------------------------------------------
+		//  product page
+		// ---------------------------------------------------------------------
+		// keep the detail renderer and controls separate from the shop
+		let dRenderer, dScene, dCamera, dControls, dModel, blurCtx;
+		let current = 0;
+		let cameFromShop = false;   // true when the product page was opened by clicking a head
+		const $ = ( id ) => document.getElementById( id );
+
+		function initDetail() {
+
+
+			// use a transparent canvas for the detail viewer
+			const viewer = $( 'viewer' );
+			dRenderer = new THREE.WebGLRenderer( { antialias: true, alpha: true } );
+			dRenderer.setPixelRatio( window.devicePixelRatio );
+			dRenderer.setClearColor( 0x000000, 0 );
+			dRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+			viewer.prepend( dRenderer.domElement );
+
+			// light the selected model in its own scene
+			dScene = new THREE.Scene();
+			const pmrem = new THREE.PMREMGenerator( dRenderer );
+			dScene.environment = pmrem.fromScene( new RoomEnvironment(), 0.04 ).texture;
+			dScene.add( new THREE.HemisphereLight( 0xffffff, 0xcccccc, 0.5 ) );
+			const key = new THREE.DirectionalLight( 0xffffff, 1.2 );
+			key.position.set( 2, 3, 4 );
+			dScene.add( key );
+
+			// frame the detail model with a narrower field of view
+			dCamera = new THREE.PerspectiveCamera( 32, 1, 0.05, 50 );
+			dCamera.position.set( 0, 0, 2.6 );
+
+			// let the viewer orbit and zoom around a fixed target
+			dControls = new OrbitControls( dCamera, dRenderer.domElement );
+			dControls.enablePan = false;
+			dControls.enableDamping = true;
+			dControls.minDistance = 1.6;
+			dControls.maxDistance = 4.5;
+
+			// keep the model canvas and backdrop sized to their containers
+			blurCtx = $( 'blur' ).getContext( '2d' );
+
+			new ResizeObserver( resizeDetail ).observe( viewer );
+
+			// the x takes you back to the floating heads
+			$( 'close' ).onclick = () => cameFromShop ? history.back() : closeProduct( true );
+
+		}
+
+		function resizeDetail() {
+
+			const viewer = $( 'viewer' );
+			const w = viewer.clientWidth, h = viewer.clientHeight;
+			// skip resizing until the viewer has measurable dimensions
+			if ( ! w || ! h ) return;
+			dRenderer.setSize( w, h, false );
+			dCamera.aspect = w / h;
+			dCamera.updateProjectionMatrix();
+
+			// match the blur canvas to its displayed size
+			const blur = $( 'blur' );
+			blur.width = blur.clientWidth;
+			blur.height = blur.clientHeight;
+
+		}
+
+		// sync the selected product with the url hash
+		function routeFromHash() {
+
+			const m = location.hash.match( /^#product\/(\d+)/ );
+			if ( m && PRODUCTS[ + m[ 1 ] ] && templates.length ) openProduct( + m[ 1 ], false );
+			else closeProduct( false );
+
+		}
+
+		// switch to the selected product and optionally update browser history
+		function openProduct( i, push = true ) {
+
+			if ( push ) history.pushState( null, '', '#product/' + i );
+			cameFromShop = push || cameFromShop;
+			showProduct( i );
+
+			// clear hover and swap which view is interactive
+			setHovered( null );
+			pointer.set( - 1, - 1 );
+			shopEl.classList.add( 'hidden' );
+			detailEl.classList.add( 'open' );
+			detailEl.setAttribute( 'aria-hidden', 'false' );
+
+			// pause the shop renderer while the detail renderer is active
+			renderer.setAnimationLoop( null );
+			resizeDetail();
+			dRenderer.setAnimationLoop( animateDetail );
+
+		}
+
+		// return to the shop and clear the product route when needed
+		function closeProduct( push = true ) {
+
+			if ( push && location.hash ) history.pushState( null, '', location.pathname + location.search );
+			cameFromShop = false;
+
+			// hide the detail view from assistive technology as well
+			detailEl.classList.remove( 'open' );
+			detailEl.setAttribute( 'aria-hidden', 'true' );
+			shopEl.classList.remove( 'hidden' );
+
+			// stop the detail animation and resume the shop if assets are ready
+			if ( dRenderer ) dRenderer.setAnimationLoop( null );
+			if ( templates.length ) {
+
+				// discard elapsed time from the time spent viewing the product
+				clock.getDelta();
+				renderer.setAnimationLoop( animateShop );
+
+			}
+
+		}
+
+		// populate the panel and replace the current detail model
+		function showProduct( i ) {
+
+			current = i;
+			const p = PRODUCTS[ i ];
+
+			// write product text into the panel and format the price
+			$( 'p-name' ).textContent = p.name;
+			$( 'p-number' ).textContent = p.number;
+			$( 'p-price' ).textContent = '$ ' + p.price.toFixed( 2 );
+			$( 'p-desc' ).textContent = p.description;
+			$( 'p-specs' ).innerHTML = p.specs.map( ( s ) => `<div>${s}</div>` ).join( '' );
+
+			// the model itself, with its own materials, shown large and facing you
+			if ( dModel ) dScene.remove( dModel );
+			dModel = SkeletonUtils.clone( templates[ i ] );
+			dModel.scale.setScalar( 1 / HEAD_SIZE );   // templates are head_size big -> make it 1 unit
+			dModel.rotation.y = - 0.35;                 // slight three-quarter turn, like the mockup
+			dScene.add( dModel );
+
+			// restore the default orbit for each selected model
+			dControls.reset();
+			dCamera.position.set( 0, 0, 2.6 );
+			dControls.target.set( 0, 0, 0 );
+			dControls.update();
+
+		}
+
+
+		// draw the detail scene after applying input damping
+		function animateDetail() {
+
+			dControls.update();
+			dRenderer.render( dScene, dCamera );
+
+			// soft blurred copy of the model behind the info panel
+			const src = dRenderer.domElement;
+			const bw = blurCtx.canvas.width, bh = blurCtx.canvas.height;
+			// clear the old backdrop before copying the newest frame
+			blurCtx.clearRect( 0, 0, bw, bh );
+			if ( src.width && src.height && bw && bh ) {
+
+				// scale up the blurred image to fill the panel without stretching
+				const s = Math.max( bw / src.width, bh / src.height ) * 1.15;
+				const w = src.width * s, h = src.height * s;
+				blurCtx.drawImage( src, ( bw - w ) / 2, ( bh - h ) / 2, w, h );
+
+			}
+
+		}
+	</script>
+</body>
+</html>
