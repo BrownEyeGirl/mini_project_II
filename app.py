@@ -333,6 +333,8 @@ def save_generation(task_id):
         "clicks": 0,
         "tab_leaves": 0,
     }
+
+    # debugging (but not required) to backfill location for existing visitors without a model. AI assisted code. 
     if existing is None:
         try:
             initial_fields.update(lookup_visitor_location(ip) or {})
