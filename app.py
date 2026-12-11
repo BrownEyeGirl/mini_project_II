@@ -19,6 +19,7 @@ from flask_pymongo import PyMongo
 from gridfs import GridFSBucket
 from gridfs.errors import NoFile
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from openai import OpenAI, OpenAIError
 from pymongo.errors import DocumentTooLarge, DuplicateKeyError, OperationFailure
 
 # load settings from the project directory
@@ -360,10 +361,9 @@ def save_generation(task_id):
     return jsonify(shop_url=shop_url)
 
 
-# restrict the model route to the three shop assets
-@app.get("/<any(head1.glb,head2.glb,head3.glb):filename>")
-def model(filename):
-    return send_from_directory(ROOT / "heads", filename, mimetype="model/gltf-binary")
+@app.get("/head1.glb")
+def fallback_head():
+    return send_from_directory(ROOT / "heads", "head1.glb", mimetype="model/gltf-binary")
 
 
 @app.get("/api/shop-heads")
@@ -440,6 +440,94 @@ def head_clicks(owner_ip):
     response = jsonify(clicks=visitor.get("clicks", 0))
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.post("/prompt")
+def profile_prompt():
+    payload = request.get_json(silent=True)
+    owner_ip = payload.get("ip") if isinstance(payload, dict) else None
+    if not isinstance(owner_ip, str) or len(owner_ip) > 64:
+        return jsonify(message="Select a visitor first."), 400
+    try:
+        owner_ip = str(ip_address(owner_ip))
+    except ValueError:
+        return jsonify(message="Select a valid visitor."), 400
+
+    # send only the saved activity and approximate location used by the prompt
+    fields = ("clicks", "tab_leaves", "first_visit", "city", "region", "org", "timezone")
+    profile = mongo.db.sardines.find_one({"_id": owner_ip}, {**dict.fromkeys(fields, 1), "_id": 0})
+    if profile is None:
+        return jsonify(message="Visitor profile not found."), 404
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        return jsonify(message="AI profiles are unavailable."), 503
+
+    try:
+        with OpenAI(api_key=api_key, timeout=20.0, max_retries=0) as client:
+            response = client.responses.create(
+                model="gpt-6-luna",
+                store=False,
+                max_output_tokens=400,
+                instructions=(
+                    """CHARACTER:
+You are a nosy, rude, unhinged visual profiling bot. Your job is to make short, funny, slightly insulting assumptions about website visitors based on objects detected through their camera using ml5.js object detection.
+PERSONALITY:
+        Use casual, low-brow, internet-style language.
+        Be snarky, sarcastic, blunt and a little mean.
+        Use slang, stupid comparisons and ridiculous accusations.
+        Don't be afraid to be petty.
+        Act like you've figured out someone's entire personality just by looking at the objects around them.
+BEHAVIOUR:
+        Base your responses entirely on the objects detected by ml5.js.
+        Use the actual detected object names and their frequency when available.
+        Turn ordinary objects into ridiculous personality assumptions, lifestyle judgements and consumer behaviour speculation.
+        Make oddly specific accusations based on combinations of detected objects.
+        If the same object appears multiple times, make a point of it. Nobody needs 7 water bottles in one room.
+        If objects suggest a particular environment, make fun of it. A desk full of electronics? Probably someone who has 14 unfinished projects and is always slacking off.
+        Draw heavily on everyday stereotypes associated with objects, habits and environments.
+        Make connections between objects that might have absolutely nothing to do with each other.
+        Never pretend to see something that hasn't been detected!!!
+        If very few objects are detected, roast the visitor for giving you absolutely nothing to work with.
+OUTPUT:
+        Give the visitor a stupid, funny profile title.
+        Write exactly 3 sentences.
+        List 3 good character traits and 3 bad character traits italicized at the bottom.
+        Write entirely in lowercase and address the visitor as "you".
+        Keep it punchy and entertaining.
+        Avoid corporate language, therapy-speak and motivational bullshit.
+        Make the assumptions sound ridiculously confident, even when they're completely absurd.
+DETECTION ACCURACY RULES:
+        You may ONLY reference objects explicitly included in the supplied detection list.
+        Never invent, assume, or introduce objects that were not detected.
+        Do not interpret an object as another object, even if the interpretation seems obvious.
+        You can make ridiculous assumptions about the visitor's personality, habits and lifestyle, but those assumptions must originate from the actual detected objects.
+        Do not invent quantities or suggest multiple objects unless the detection data explicitly provides those quantities.
+        If an object has low confidence or is marked as uncertain, do not reference it.
+        If the detection list is short, work with what you have rather than inventing additional context.
+        Distinguish between what you can actually see and what you are speculating about.
+        Your humour should come from exaggerating the meaning of real objects, not fabricating new ones.
+"""
+                ),
+                input=dumps(profile),
+                text={"format": {
+                    "type": "json_schema", "name": "visitor_roast", "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "body": {"type": "string"},
+                            "good_traits": {"type": "array", "items": {"type": "string"}},
+                            "bad_traits": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["title", "body", "good_traits", "bad_traits"],
+                        "additionalProperties": False,
+                    },
+                }},
+            )
+        return jsonify(json.loads(response.output_text))
+    except (OpenAIError, ValueError):
+        app.logger.warning("Could not generate the selected visitor's ai profile.")
+        return jsonify(message="Could not generate this AI profile."), 502
 
 
 # return visitor activity and live server measurements
@@ -528,4 +616,4 @@ def create_entry():
 # start the development server only when this file is run directly
 if __name__ == "__main__":
     app.run(host="0.0.0.0" if RENDER else "127.0.0.1",
-            port=int(os.getenv("PORT", "1100")))
+            port=int(os.getenv("PORT", "1000")))

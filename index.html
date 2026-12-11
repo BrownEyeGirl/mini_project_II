@@ -103,10 +103,15 @@
 		.panel { position: relative; border: 1px solid var(--line); border-radius: 2px; }
 		/* let long values such as checksums wrap inside the info panel */
 		.info-title { margin: 0; padding: 18px 36px; font-size: 26px; font-weight: 500; }
-		.info-fields { margin: 0; max-height: 50vh; overflow: auto; }
-		.info-fields div { border-top: 1px solid var(--line); padding: 12px 36px; }
+		.info-scroll { max-height: 50vh; overflow: auto; }
+		.visitor-details { border-top: 1px solid var(--line); padding: 12px clamp(16px, 4vw, 36px); }
+		.visitor-details h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+		.info-fields { margin: 0; }
+		.info-fields div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; align-items: baseline; padding: 3px 0; }
 		.info-fields dt { font-size: 11px; font-weight: 600; }
-		.info-fields dd { margin: 4px 0 0; overflow-wrap: anywhere; text-transform: none; white-space: pre-wrap; }
+		.info-fields dd { margin: 0; overflow-wrap: anywhere; text-transform: none; white-space: pre-wrap; }
+		.ai-profile { border-top: 1px solid var(--line); padding: 12px 36px; text-transform: none; }
+		.ai-profile h3, .ai-profile p { margin: 0 0 8px; }
 
 		/* stack the head info view and allow scrolling on smaller screens */
 		@media (max-width: 900px) {
@@ -125,7 +130,7 @@
 	<h1 id="site-title">are we sharing too much?</h1>
 
 	<!-- place the visitor notice outside the two views -->
-	<p class="visitor-notice">This project saves click and tab activity for existing visitor profiles. New profiles are created when a head is saved.</p>
+	<p class="visitor-notice">This project saves click and tab activity for existing visitor profiles. Opening a head uses its saved activity and approximate location to generate an AI roast.</p>
 
 	<!-- shop: the floating heads -->
 	<div id="shop">
@@ -152,7 +157,13 @@
 			<div class="panel">
 				<h2 class="info-title">Info</h2>
 				<!-- fill the panel with the selected head's visitor profile -->
-				<dl class="info-fields" id="head-fields"></dl>
+				<div class="info-scroll">
+					<section class="visitor-details" aria-labelledby="visitor-details-title">
+						<h3 id="visitor-details-title">Visitor details</h3>
+						<dl class="info-fields" id="head-fields"></dl>
+					</section>
+					<section class="ai-profile" id="ai-profile" aria-live="polite"></section>
+				</div>
 			</div>
 		</div>
 	</section>
@@ -224,6 +235,7 @@
 		let camera, scene, pickingScene, renderer, pickingTexture;
 		let headRecords = [];
 		let activeClickCounter;
+		let profileRequest;
 		let mouseX = 0, mouseY = 0;
 		let windowHalfX = window.innerWidth / 2;
 		let windowHalfY = window.innerHeight / 2;
@@ -769,6 +781,7 @@
 			if ( push && location.hash ) history.pushState( null, '', location.pathname + location.search );
 			cameFromShop = false;
 			stopClickCounter();
+			profileRequest?.abort();
 
 			// hide the detail view from assistive technology as well
 			detailEl.classList.remove( 'open' );
@@ -842,11 +855,48 @@
 		window.addEventListener( 'click-count-saved', () => refreshClickCount( activeClickCounter ) );
 		document.addEventListener( 'visibilitychange', () => refreshClickCount( activeClickCounter ) );
 
+		// render the selected visitor's roast as text in the info sheet
+		async function loadProfilePrompt( ip ) {
+			profileRequest?.abort();
+			const controller = new AbortController();
+			profileRequest = controller;
+			const panel = $( 'ai-profile' );
+			panel.textContent = 'generating ai profile…';
+			try {
+				const response = await fetch( {{ url_for('profile_prompt') | tojson }}, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify( { ip } ),
+					signal: controller.signal,
+				} );
+				const result = await response.json();
+				if ( controller.signal.aborted ) return;
+				if ( ! response.ok ) {
+					panel.textContent = result.message;
+					return;
+				}
+				const title = document.createElement( 'h3' );
+				const body = document.createElement( 'p' );
+				const traits = document.createElement( 'p' );
+				const good = document.createElement( 'i' );
+				const bad = document.createElement( 'i' );
+				title.textContent = result.title;
+				body.textContent = result.body;
+				good.textContent = 'good traits: ' + result.good_traits.join( ', ' );
+				bad.textContent = 'bad traits: ' + result.bad_traits.join( ', ' );
+				traits.append( good, document.createElement( 'br' ), bad );
+				panel.replaceChildren( title, body, traits );
+			} catch {
+				if ( ! controller.signal.aborted ) panel.textContent = 'could not generate this ai profile.';
+			}
+		}
+
 		// populate the panel and replace the current detail model
 		function showInfo( i ) {
 
 			stopClickCounter();
 			const record = headRecords[ i ];
+			loadProfilePrompt( record.ip );
 			// put the name first when the generated head has one
 			const { name, ...profile } = record.fields;
 			const values = { ...( name ? { name } : {} ), 'ip address': record.ip, clicks: 0, ...profile };

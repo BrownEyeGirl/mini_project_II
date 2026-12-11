@@ -1,16 +1,15 @@
 // serves the project pages and proxies meshy so the api key stays on the server
 // and the glb arrives from the same origin (no cors).
-// run: node server.js, then open the port configured in .env (default: 3000).
+// run: node server.js, then open localhost:3000.
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
 // load local configuration before starting the proxy
 try { process.loadEnvFile(path.join(__dirname, ".env")); } catch {}
-// use the configured port for local development
-const PORT = process.env.PORT || 3000;
+const PORT = 3000;
 // the optional node server uses flask for rendering and database operations
-const FLASK_ORIGIN = "http://127.0.0.1:1100";
+const FLASK_ORIGIN = `http://127.0.0.1:${process.env.PORT || 1100}`;
 const ASSET_HOST = "assets.meshy.ai";
 const MAX_BODY = 20 * 1024 * 1024; // captured images are sent as data urls
 
@@ -38,8 +37,6 @@ const readBody = (req) => new Promise((resolve, reject) => {
 const staticFiles = {
   "/p5ml.js": ["p5ml.js", "text/javascript; charset=utf-8"],
   "/head1.glb": ["heads/head1.glb", "model/gltf-binary"],
-  "/head2.glb": ["heads/head2.glb", "model/gltf-binary"],
-  "/head3.glb": ["heads/head3.glb", "model/gltf-binary"],
   "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
 // allow both the short page routes and their html aliases
@@ -58,8 +55,8 @@ const server = http.createServer(async (req, res) => {
     // let flask manage task ownership, generation, and model storage
     const task = /^\/api\/tasks\/[\w-]+(\/save)?$/.exec(url.pathname);
     const start = req.method === "POST" && url.pathname === "/api/image-to-3d";
-    const logActivity = req.method === "POST" && url.pathname === "/log";
-    if (start || logActivity || (task && req.method === (task[1] ? "POST" : "GET"))) {
+    const profilePost = req.method === "POST" && ["/log", "/prompt"].includes(url.pathname);
+    if (start || profilePost || (task && req.method === (task[1] ? "POST" : "GET"))) {
       // forward the socket address and task token needed to identify the visitor
       const r = await fetch(FLASK_ORIGIN + url.pathname, {
         method: req.method,
@@ -68,7 +65,7 @@ const server = http.createServer(async (req, res) => {
           "X-Shop-Visitor-IP": req.socket.remoteAddress,
           ...(start ? {} : { "X-Generation-Token": req.headers["x-generation-token"] || "" }),
         },
-        body: start || logActivity ? await readBody(req) : undefined,
+        body: start || profilePost ? await readBody(req) : undefined,
       });
       return send(res, r.status, await r.text(), r.headers.get("content-type") || "application/json");
     }
