@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 import psutil
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from flask_pymongo import PyMongo
 
 # load settings from the project directory
@@ -70,8 +70,25 @@ def read_visitor(ip):
     }
 
 
-# record the visit before serving the shop
 @app.get("/")
+def open_intro():
+    # redirect each visit to the canonical intro address
+    response = redirect("/intro.html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/intro.html")
+def intro():
+    return send_from_directory(ROOT, "intro.html")
+
+
+@app.get("/p5ml.js")
+def camera_sketch():
+    return send_from_directory(ROOT, "p5ml.js", mimetype="text/javascript")
+
+
+# record the visit before serving the shop
 @app.get("/index.html")
 def index():
     update_visitor(visitor_ip())
@@ -82,6 +99,19 @@ def index():
 @app.get("/<any(head1.glb,head2.glb,head3.glb):filename>")
 def model(filename):
     return send_from_directory(ROOT, filename, mimetype="model/gltf-binary")
+
+
+@app.get("/api/shop-head.glb")
+def shop_head():
+    # read the shared shop model from the local visitor profile used for the upload
+    profile = mongo.db.sardines.find_one(
+        {"_id": "127.0.0.1"},
+        {"models.head3.data": 1, "_id": 0},
+    ) or {}
+    data = profile.get("models", {}).get("head3", {}).get("data")
+    if not isinstance(data, bytes) or not data:
+        return jsonify(error="The shop head is missing from MongoDB."), 404
+    return Response(data, mimetype="model/gltf-binary", headers={"Cache-Control": "no-store"})
 
 
 # expose the local font used for the shop title

@@ -62,8 +62,8 @@ const server = http.createServer(async (req, res) => {
   // parse the request path and query parameters together
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
-    // open the intro from the root or the previous camera page address
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index2.html")) {
+    // open the intro from the root
+    if (req.method === "GET" && url.pathname === "/") {
       res.writeHead(302, { Location: "/intro.html", "Cache-Control": "no-store" });
       return res.end();
     }
@@ -91,6 +91,13 @@ const server = http.createServer(async (req, res) => {
       const r = await fetch(target);
       if (!r.ok) return send(res, r.status, { message: `Asset download failed: HTTP ${r.status}` });
       return send(res, 200, Buffer.from(await r.arrayBuffer()), "model/gltf-binary");
+    }
+
+    // fetch the shared shop head from the local flask server
+    if (req.method === "GET" && url.pathname === "/api/shop-head.glb") {
+      const r = await fetch("http://127.0.0.1:1111/api/shop-head.glb");
+      res.setHeader("Cache-Control", "no-store");
+      return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get("content-type"));
     }
 
     // look up the requested file in the static route list

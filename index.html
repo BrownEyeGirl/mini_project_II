@@ -277,8 +277,6 @@
 		const SPECS = [ 'Height: 45 mm', 'Width: 33 mm', 'Thickness: 20 mm', '925 sterling silver weight: 40 g', 'Satin finish' ];
 		const PRODUCTS = [
 			{
-				// use the first head asset for the completed product entry
-				file: 'head1.glb',
 				name: 'Jacob Black',
 				number: '1401',
 				price: 299.99,
@@ -286,8 +284,6 @@
 				specs: SPECS
 			},
 			{
-				// pair the second head file with its own catalog number
-				file: 'head2.glb',
 				name: 'Model two',          // <- change me
 				number: '1402',
 				price: 299.99,
@@ -295,8 +291,6 @@
 				specs: SPECS
 			},
 			{
-				// pair the third head file with its own catalog number
-				file: 'head3.glb',
 				name: 'Model three',        // <- change me
 				number: '1403',
 				price: 299.99,
@@ -386,22 +380,18 @@
 			pickingTexture = new THREE.WebGLRenderTarget( 1, 1 );
 
 			const loader = new GLTFLoader();
-			let models;
+
 			try {
-				// load all the catalog assets in parallel
-				models = await Promise.all( PRODUCTS.map( ( p ) => loader.loadAsync( p.file ) ) );
+				// load the mongodb model once and share it across the catalog
+				const gltf = await loader.loadAsync( '/api/shop-head.glb' );
+				const template = normalize( gltf.scene, HEAD_SIZE );
+				templates = PRODUCTS.map( () => template );
 			} catch ( err ) {
-				// keep the loading message visible if any model fails
 				console.error( err );
-				statusEl.innerHTML = 'Could not load ' + PRODUCTS.map( p => p.file ).join( ', ' ) + '.<br>' +
-					'Put them in the same folder as this page and open it through a local server<br>' +
-					'(for example <code>npx serve</code> or <code>python -m http.server</code>).';
+				statusEl.textContent = 'Could not load the shop head from MongoDB.';
 				return;
 			}
 			statusEl.remove();
-
-			// normalize each source scene before making display copies
-			templates = models.map( ( gltf ) => normalize( gltf.scene, HEAD_SIZE ) );
 
 			let index = 0;
 			templates.forEach( ( template, modelIndex ) => {
