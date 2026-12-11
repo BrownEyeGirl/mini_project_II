@@ -70,13 +70,6 @@
 			line-height: 1; margin: 0; white-space: nowrap;
 		}
 
-		/* keep the welcome and camera links above the gallery canvas */
-		.gallery-nav {
-			position: fixed; top: 0; left: 16px; z-index: 11; height: 104px;
-			display: flex; align-items: center; gap: 14px; font: 14px var(--ui);
-		}
-		.gallery-nav a { color: inherit; padding: 6px 0; }
-
 		/* small thin x, centred on the title's line and lined up with the panel's right edge */
 		#close {
 			position: fixed; top: 52px; right: 60px; z-index: 11;
@@ -118,7 +111,6 @@
 		@media (max-width: 900px) {
 			html, body { overflow: auto; }
 			#site-title { font-size: 30px; height: 70px; }
-			.gallery-nav { top: 67px; height: auto; }
 			#detail { position: absolute; min-height: 100%; grid-template-columns: 1fr; padding: 90px 18px 24px; gap: 12px; }
 			.viewer { height: 52vh; }
 			.panel-wrap { justify-self: stretch; }
@@ -130,10 +122,6 @@
 <body>
 {% block page_body %}
 	<h1 id="site-title">are we sharing too much?</h1>
-	<nav class="gallery-nav" aria-label="Site navigation">
-		<a href="{{ url_for('welcome') }}">Welcome</a>
-		<a href="{{ url_for('intro') }}">Intro</a>
-	</nav>
 
 	<!-- place the visitor notice outside the two views -->
 	<p class="visitor-notice">This project saves click and tab activity by IP address and uses ipwho.is for approximate location and network details.</p>
