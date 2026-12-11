@@ -19,7 +19,7 @@ from flask_pymongo import PyMongo
 from gridfs import GridFSBucket
 from gridfs.errors import NoFile
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from pymongo.errors import DocumentTooLarge, OperationFailure
+from pymongo.errors import DocumentTooLarge, DuplicateKeyError, OperationFailure
 
 # load settings from the project directory
 ROOT = Path(__file__).resolve().parent
@@ -50,6 +50,7 @@ options.extend(
 app.config["MONGO_URI"] = urlunsplit(uri._replace(path="/" + quote(database_name, safe=""), query=urlencode(options)))
 mongo = PyMongo(app, serverSelectionTimeoutMS=5000)
 
+# set the upstream endpoint and request limits in bytes
 MESHY_API = "https://api.meshy.ai/openapi/v2"
 TASK_ID = re.compile(r"[a-zA-Z0-9_-]{1,100}")
 MAX_IMAGE_BODY = 20 * 1024 * 1024
@@ -58,6 +59,7 @@ GENERATED_HEAD = "models.generated"
 RENDER = os.getenv("RENDER") == "true"
 
 
+# keep authenticated requests and model downloads on their original hosts
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -81,49 +83,16 @@ def visitor_ip(*, proxied=False):
             address = ip_address(request.headers.get("X-Shop-Visitor-IP"))
         except ValueError:
             pass
+    # normalize ipv4 addresses arriving through an ipv6 socket
     address = getattr(address, "ipv4_mapped", None) or address
     if address.is_loopback and TEST_VISITOR_IP is not None:
         return str(TEST_VISITOR_IP)
     return str(address)
 
 
-def update_visitor(ip, *, initial_fields=None, **updates):
-    # mongodb's unique _id groups visits by ip. atomic increments preserve simultaneous events.
-    return mongo.db.sardines.update_one(
-        {"_id": ip},
-        # preserve the original timestamp for returning visitors
-        {"$setOnInsert": {
-            "first_visit": datetime.now(timezone.utc).isoformat(),
-            **(initial_fields or {}),
-        }, **updates},
-        upsert=True,
-    )
-
-
-def register_visitor(ip):
-    result = update_visitor(ip, initial_fields={"clicks": 0, "tab_leaves": 0})
-    returning = result.upserted_id is None
-    if returning:
-        profile = mongo.db.sardines.find_one({"_id": ip}, {"timezone": 1}) or {}
-        if profile.get("timezone"):
-            return
-
-    # backfill the timezone on returning profiles without changing their saved location
-    try:
-        fields = lookup_visitor_location(ip)
-    except (OSError, ValueError):
-        app.logger.info("Visitor location lookup unavailable.")
-        return
-    if returning:
-        zone = (fields or {}).get("timezone")
-        if zone:
-            mongo.db.sardines.update_one(
-                {"_id": ip, "timezone": {"$in": [None, ""]}},
-                {"$set": {"timezone": zone}},
-            )
-        return
-    if fields:
-        update_visitor(ip, **{"$set": fields})
+def update_visitor(ip, **updates):
+    # activity and location updates only apply to existing profiles
+    return mongo.db.sardines.update_one({"_id": ip}, updates)
 
 
 def read_visitor(ip):
@@ -157,21 +126,24 @@ def open_welcome():
     return response
 
 
+# let the host check that flask is responsive without querying mongodb
 @app.get("/healthz")
 def health():
     return "ok", 200
 
 
+# keep both welcome urls available for existing links
 @app.get("/welcome.html")
 @app.get("/welcome")
 def welcome():
-    return render_visitor_page("welcome.html")
+    return render_template("welcome.html")
 
 
+# serve the camera from either intro address
 @app.get("/intro.html")
 @app.get("/intro")
 def intro():
-    return render_visitor_page("intro.html")
+    return render_template("intro.html")
 
 
 @app.get("/p5ml.js")
@@ -179,23 +151,28 @@ def camera_sketch():
     return send_from_directory(ROOT, "p5ml.js", mimetype="text/javascript")
 
 
-# record the visit before serving the shop
 @app.get("/index.html")
 def index():
-    return render_visitor_page("index.html")
-
-
-def render_visitor_page(template):
-    register_visitor(visitor_ip(proxied=True))
-    return render_template(template)
+    return render_template("index.html")
 
 
 @app.post("/api/visit")
 def record_visit():
-    register_visitor(visitor_ip(proxied=True))
+    # backfill an existing profile without creating a record for a page visit
+    ip = visitor_ip(proxied=True)
+    missing_zone = {"_id": ip, "timezone": {"$in": [None, ""]}}
+    if mongo.db.sardines.find_one(missing_zone, {"_id": 1}):
+        try:
+            zone = (lookup_visitor_location(ip) or {}).get("timezone")
+        except (OSError, ValueError):
+            app.logger.info("Visitor location lookup unavailable.")
+        else:
+            if zone:
+                mongo.db.sardines.update_one(missing_zone, {"$set": {"timezone": zone}})
     return "", 204
 
 
+# use a json body only when creating a task
 def meshy_request(path, payload=None):
     key = os.getenv("MESHY_API_KEY")
     if not key:
@@ -211,6 +188,7 @@ def meshy_request(path, payload=None):
             if not isinstance(task, dict):
                 raise ValueError("Meshy returned an unexpected task response.")
             return task
+    # preserve useful messages from upstream request errors
     except HTTPError as exc:
         if 400 <= exc.code < 500:
             try:
@@ -226,17 +204,22 @@ def meshy_request(path, payload=None):
 
 @app.post("/api/image-to-3d")
 def start_generation():
-    # register the visitor with the existing sardines stats before requesting a head
+    # validate the camera capture without creating a profile
     request.max_content_length = MAX_IMAGE_BODY
     payload = request.get_json(silent=True)
     image = payload.get("image_url") if isinstance(payload, dict) else None
     if not isinstance(image, str) or not image.startswith("data:image/jpeg;base64,"):
         return jsonify(message="Capture an image before generating."), 400
     payload.pop("detected_object", None)
+    # keep the visitor's name in the app rather than sending it to meshy
+    name = payload.pop("name", None)
+    if name is not None and (not isinstance(name, str) or len(name.strip()) > 40):
+        return jsonify(message="Enter a name of up to 40 characters."), 400
+    name = (name or "").strip() or None
+    # check for an existing head before spending a generation request
     ip = visitor_ip(proxied=True)
     if mongo.db.sardines.find_one({"_id": ip, GENERATED_HEAD: {"$exists": True}}, {"_id": 1}):
         return jsonify(message="This IP address already has a generated head in the gallery."), 409
-    register_visitor(ip)
 
     try:
         task = meshy_request("/image-to-3d", payload)
@@ -245,7 +228,8 @@ def start_generation():
             raise ValueError("Meshy did not return a valid task ID.")
     except ValueError as exc:
         return jsonify(message=str(exc)), 502
-    return jsonify(id=task_id, token=generation_tokens().dumps([ip, task_id])), 202
+    # bind the name and visitor ip to the new task before returning it
+    return jsonify(id=task_id, token=generation_tokens().dumps([ip, task_id, name])), 202
 
 
 def generation_tokens():
@@ -254,25 +238,35 @@ def generation_tokens():
     return URLSafeTimedSerializer(key, salt="shop-generation") if key else None
 
 
-def owns_task(ip, task_id):
+def task_details(ip, task_id):
     token = request.headers.get("X-Generation-Token")
     signer = generation_tokens()
     if not signer or not token or not TASK_ID.fullmatch(task_id):
-        return False
+        return None
     try:
-        return signer.loads(token, max_age=86400) == [ip, task_id]
+        details = signer.loads(token, max_age=86400)
     except BadSignature:
-        return False
+        return None
+    # a signed token may only be used for its original visitor and task
+    if not isinstance(details, list) or details[:2] != [ip, task_id]:
+        return None
+    # accept tokens issued before names were included
+    if len(details) == 2:
+        return {"name": None}
+    if len(details) == 3 and (details[2] is None or isinstance(details[2], str)):
+        return {"name": details[2]}
+    return None
 
 
 @app.get("/api/tasks/<task_id>")
 def generation_status(task_id):
-    if not owns_task(visitor_ip(proxied=True), task_id):
+    if task_details(visitor_ip(proxied=True), task_id) is None:
         return jsonify(message="Generation task not found."), 404
     try:
         task = meshy_request("/tasks/" + task_id)
     except ValueError as exc:
         return jsonify(message=str(exc)), 502
+    # send progress without exposing the upstream download url
     return jsonify(status=task.get("status"), progress=task.get("progress"), task_error=task.get("task_error"))
 
 
@@ -287,6 +281,7 @@ def download_generated_glb(url):
         data = response.read(MAX_GLB_BYTES + 1)
     if len(data) > MAX_GLB_BYTES:
         raise ValueError("The generated GLB is too large to store in the visitor record.")
+    # check the glb header and confirm its declared length matches the download
     if len(data) < 12 or struct.unpack_from("<4sII", data) != (b"glTF", 2, len(data)):
         raise ValueError("Meshy did not return a valid GLB file.")
     return data
@@ -295,13 +290,14 @@ def download_generated_glb(url):
 @app.post("/api/tasks/<task_id>/save")
 def save_generation(task_id):
     ip = visitor_ip(proxied=True)
-    if not owns_task(ip, task_id):
+    details = task_details(ip, task_id)
+    if details is None:
         return jsonify(message="Generation task not found."), 404
     owner = {"_id": ip}
     shop_url = "/index.html"
     filename = task_id + ".glb"
-    existing = mongo.db.sardines.find_one(owner, {f"{GENERATED_HEAD}.filename": 1}) or {}
-    saved = existing.get("models", {}).get("generated")
+    existing = mongo.db.sardines.find_one(owner, {f"{GENERATED_HEAD}.filename": 1})
+    saved = (existing or {}).get("models", {}).get("generated")
     # a repeated save can return the existing model even if the upstream link expired
     if saved:
         if saved.get("filename") == filename:
@@ -318,26 +314,50 @@ def save_generation(task_id):
         message = str(exc) if isinstance(exc, ValueError) else "Could not download the generated GLB."
         return jsonify(message=message), 502
 
-    # publish one generated head per ip using the existing inline model fields
+    # save the model and its visitor name in the same profile update
+    fields = {GENERATED_HEAD: {
+        "data": data,
+        "filename": filename,
+        "content_type": "model/gltf-binary",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "uploaded_at": datetime.now(timezone.utc),
+    }}
+    # keep the name at the profile level so the info sheet can display it
+    if details["name"]:
+        fields["name"] = details["name"]
+
+    # initialize a new visitor only in the write that also attaches the model
+    initial_fields = {
+        "first_visit": datetime.now(timezone.utc).isoformat(),
+        "clicks": 0,
+        "tab_leaves": 0,
+    }
+    if existing is None:
+        try:
+            initial_fields.update(lookup_visitor_location(ip) or {})
+        except (OSError, ValueError):
+            app.logger.info("Visitor location lookup unavailable.")
     try:
         result = mongo.db.sardines.update_one(
             {**owner, GENERATED_HEAD: {"$exists": False}},
-            {"$set": {GENERATED_HEAD: {
-                "data": data,
-                "filename": filename,
-                "content_type": "model/gltf-binary",
-                "sha256": hashlib.sha256(data).hexdigest(),
-                "uploaded_at": datetime.now(timezone.utc),
-            }}},
+            {"$set": fields, "$setOnInsert": initial_fields},
+            upsert=True,
         )
+    except DuplicateKeyError:
+        # another save can create the same ip between the read and the upsert
+        saved_now = mongo.db.sardines.find_one({**owner, f"{GENERATED_HEAD}.filename": filename}, {"_id": 1})
+        if saved_now:
+            return jsonify(shop_url=shop_url)
+        return jsonify(message="This IP address already has a generated head in the gallery."), 409
+    # translate document size failures while preserving other database errors
     except (DocumentTooLarge, OperationFailure) as exc:
         if isinstance(exc, OperationFailure) and exc.code != 10334:
             raise
         return jsonify(message="The generated GLB is too large to store in the visitor record."), 413
-    if not result.modified_count:
-        if not mongo.db.sardines.find_one({**owner, f"{GENERATED_HEAD}.filename": filename}, {"_id": 1}):
-            return jsonify(message="The visitor profile could not be updated or already has a generated head."), 409
-    return jsonify(shop_url=shop_url), 201 if result.modified_count else 200
+    # a concurrent retry counts as success only if it saved this same task
+    if result.modified_count or result.upserted_id is not None:
+        return jsonify(shop_url=shop_url), 201
+    return jsonify(shop_url=shop_url)
 
 
 # restrict the model route to the three shop assets
@@ -359,6 +379,7 @@ def head_info():
                  if isinstance(model, dict) and (model.get("data") or model.get("file_id"))),
                 None,
             )
+        # exclude binary model data and internal selection fields from the gallery list
         fields = {key: value for key, value in profile.items() if key not in ("_id", "models", "featured_head")}
         heads.append({"id": head_id, "ip": profile["_id"], "fields": fields})
     return Response(dumps(heads), mimetype="application/json", headers={"Cache-Control": "no-store"})
@@ -378,6 +399,7 @@ def shop_head(owner_ip, head_id):
     data = None
     if isinstance(model, dict):
         data = model.get("data")
+        # older profiles can still point to a gridfs asset
         if model.get("file_id"):
             try:
                 with GridFSBucket(mongo.db, bucket_name="head_assets").open_download_stream(model["file_id"]) as asset:
@@ -454,6 +476,7 @@ def lookup_visitor_location(ip):
         "region": data.get("region"),
         "org": (data.get("connection") or {}).get("org"),
     }
+    # keep the timezone identifier so the browser can account for daylight saving
     zone = (data.get("timezone") or {}).get("id")
     if isinstance(zone, str) and zone:
         fields["timezone"] = zone
@@ -463,6 +486,8 @@ def lookup_visitor_location(ip):
 @app.post("/location")
 def location():
     ip = visitor_ip()
+    if not mongo.db.sardines.find_one({"_id": ip}, {"_id": 1}):
+        return "", 204
     try:
         fields = lookup_visitor_location(ip)
     except (OSError, ValueError):

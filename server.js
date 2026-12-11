@@ -5,10 +5,11 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
-// load local configuration before checking for the api key
+// load local configuration before starting the proxy
 try { process.loadEnvFile(path.join(__dirname, ".env")); } catch {}
 // use the configured port for local development
 const PORT = process.env.PORT || 3000;
+// the optional node server uses flask for rendering and database operations
 const FLASK_ORIGIN = "http://127.0.0.1:1100";
 const ASSET_HOST = "assets.meshy.ai";
 const MAX_BODY = 20 * 1024 * 1024; // captured images are sent as data urls
@@ -41,6 +42,7 @@ const staticFiles = {
   "/head3.glb": ["heads/head3.glb", "model/gltf-binary"],
   "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
+// allow both the short page routes and their html aliases
 const pagePaths = new Set(["/welcome", "/welcome.html", "/intro", "/intro.html", "/index.html"]);
 
 const server = http.createServer(async (req, res) => {
@@ -58,6 +60,7 @@ const server = http.createServer(async (req, res) => {
     const start = req.method === "POST" && url.pathname === "/api/image-to-3d";
     const logActivity = req.method === "POST" && url.pathname === "/log";
     if (start || logActivity || (task && req.method === (task[1] ? "POST" : "GET"))) {
+      // forward the socket address and task token needed to identify the visitor
       const r = await fetch(FLASK_ORIGIN + url.pathname, {
         method: req.method,
         headers: {
@@ -95,6 +98,7 @@ const server = http.createServer(async (req, res) => {
       const r = await fetch(FLASK_ORIGIN + url.pathname + url.search, {
         headers: { "X-Shop-Visitor-IP": req.socket.remoteAddress },
       });
+      // avoid stale gallery and click data from the browser cache
       res.setHeader("Cache-Control", "no-store");
       return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get("content-type"));
     }

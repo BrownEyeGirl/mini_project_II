@@ -72,12 +72,14 @@ function draw() {
   stroke(DETECTION_COLOR);
   strokeWeight(4);
   noFill();
+  // isolate label styling from the camera and box rendering
   drawingContext.save();
   drawingContext.font = "24px Bristol, cursive";
   drawingContext.fillStyle = DETECTION_COLOR;
   drawingContext.textBaseline = "top";
   for (const detection of people) {
     rect(detection.x, detection.y, detection.width, detection.height);
+    // include the detector id when the detection supplies one
     const label = detection.id == null ? detection.label : `${detection.label} ${detection.id}`;
     drawingContext.fillText(label, detection.x + 8, detection.y + 6);
   }
@@ -94,6 +96,7 @@ function capturePerson(event) {
     .filter((d) => x >= d.x && x <= d.x + d.width && y >= d.y && y <= d.y + d.height)
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
   if (!hit) return;
+  // retry a pending task without taking or uploading another camera frame
   if (pendingTask) return generateHead();
   const image = captureImage(hit);
   if (image) return generateHead(image);
@@ -134,15 +137,20 @@ async function generateHead(image) {
   generationBusy = true;
   byId("capture-error").textContent = "";
   setResult("generating 0%");
+  // hide the camera and footer behind the progress screen
   byId("capture-page").hidden = true;
   byId("generation").hidden = false;
   try {
     // resume an existing task after a temporary polling or save error
     if (!pendingTask) {
+      // use the name entered on welcome when browser storage is available
+      let name;
+      try { name = localStorage.getItem("visitorName") || undefined; } catch {}
       const task = await apiRequest(`${API}/image-to-3d`, {
         method: "POST",
         body: JSON.stringify({
           image_url: image,
+          name,
           ai_model: "meshy-t2",
           target_polycount: LOW_POLY,
           should_texture: true,
@@ -178,6 +186,7 @@ async function pollTask(task) {
     const taskUrl = `${API}/tasks/${encodeURIComponent(task.id)}`;
     const headers = { "X-Generation-Token": task.token };
     const result = await apiRequest(taskUrl, { headers });
+    // wait for the server to save the completed model before navigating
     if (result.status === "SUCCEEDED") {
       setResult("generating 100%");
       const saved = await apiRequest(taskUrl + "/save", { method: "POST", headers });
@@ -189,6 +198,7 @@ async function pollTask(task) {
       throw new Error(result.task_error?.message || "Meshy could not generate the model.");
     }
     setResult(`generating ${result.progress || 0}%`);
+    // leave time between checks while the model is processing
     window.setTimeout(() => pollTask(task), 5000);
   } catch (error) {
     showFailure(error);

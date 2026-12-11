@@ -11,6 +11,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: #fff; color: #111; font: 24px/1.4 'Bristol', cursive; }
   main { width: min(100%, 760px); margin: 0 auto; padding: 16px 16px 72px; }
+  /* keep the canvas responsive without changing sketch coordinates */
   #cameraMount canvas { width: 100% !important; height: auto !important; display: block; outline: 1px solid #000; cursor: crosshair; }
   #status, #capture-error { margin: 16px 0 0; text-align: center; }
   #capture-error:not(:empty) { font-size: 18px; }
@@ -35,10 +36,12 @@
   </nav>
   <main>
     <div id="cameraMount"></div>
+    <!-- announce camera readiness and any capture errors independently -->
     <p id="status" role="status">Starting camera…</p>
     <p id="capture-error" role="alert"></p>
   </main>
-  <footer class="visitor-notice">This project records visits by IP address and uses ipwho.is for approximate location and network details. Generating sends your capture to Meshy and saves the resulting head to your visitor profile.</footer>
+  <!-- reuse the gallery footer styling for the capture notice -->
+  <footer class="visitor-notice">Generating sends your capture to Meshy. Once your head is saved, this project records it under your IP address and uses ipwho.is for approximate location and network details.</footer>
 </div>
 <div id="generation" hidden>
   <p id="result" role="status">generating 0%</p>

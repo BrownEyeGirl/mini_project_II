@@ -24,6 +24,7 @@
 			font: 12px var(--ui); text-align: center;
 		}
 	</style>
+	<!-- use the gallery assets by default and let the other pages supply their own -->
 	{% block page_head %}
 	<style>
 		/* shared colors and typography */
@@ -124,7 +125,7 @@
 	<h1 id="site-title">are we sharing too much?</h1>
 
 	<!-- place the visitor notice outside the two views -->
-	<p class="visitor-notice">This project saves click and tab activity by IP address and uses ipwho.is for approximate location and network details.</p>
+	<p class="visitor-notice">This project saves click and tab activity for existing visitor profiles. New profiles are created when a head is saved.</p>
 
 	<!-- shop: the floating heads -->
 	<div id="shop">
@@ -811,6 +812,7 @@
 		// refresh only the visible visitor's click count from mongodb
 		async function refreshClickCount( counter ) {
 			if ( ! counter || document.hidden ) return;
+			// cancel the previous read so it cannot overwrite a newer count
 			counter.request?.abort();
 			const controller = new AbortController();
 			counter.request = controller;
@@ -845,7 +847,9 @@
 
 			stopClickCounter();
 			const record = headRecords[ i ];
-			const values = { 'ip address': record.ip, clicks: 0, ...record.fields };
+			// put the name first when the generated head has one
+			const { name, ...profile } = record.fields;
+			const values = { ...( name ? { name } : {} ), 'ip address': record.ip, clicks: 0, ...profile };
 			const fields = $( 'head-fields' );
 			fields.replaceChildren();
 
@@ -858,6 +862,7 @@
 				detail.textContent = formatVisitorValue( key, value, record.fields.timezone );
 				row.append( label, detail );
 				fields.append( row );
+				// refresh only the click row while this info sheet is open
 				if ( key === 'clicks' ) {
 					const counter = { record, detail };
 					activeClickCounter = counter;

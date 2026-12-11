@@ -53,6 +53,7 @@
   <h1 id="site-title">are we sharing too much?</h1>
   <div id="status">Loading heads…</div>
 
+  <!-- use the form action to move to the camera after a valid submission -->
   <form id="welcome" action="{{ url_for('intro') }}" autocomplete="off">
     <label for="name">enter your name</label>
     <div class="row">
@@ -72,6 +73,7 @@
         nameInput.focus();
         return;
       }
+      // keep the name available to the camera without putting it in the url
       try { localStorage.setItem('visitorName', name); } catch {}
     });
   </script>
@@ -115,6 +117,7 @@
     key.position.set( 2, 3, 4 );
     scene.add( key );
 
+    // keep the camera facing the two models and the form between them
     const camera = new THREE.PerspectiveCamera( 32, window.innerWidth / window.innerHeight, 0.05, 50 );
     camera.position.set( 0, 0, 5 );
 
@@ -137,6 +140,7 @@
 
     async function load() {
 
+      // load both background heads together before positioning them
       const loader = new GLTFLoader();
       try {
 

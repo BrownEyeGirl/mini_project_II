@@ -12,7 +12,7 @@ python -m pip install -r requirements.txt
 
 Put `MONGODB_URI`, `DATABASE_NAME`, and `MESHY_API_KEY` in `.env` for local development. Use your MongoDB connection URI and set `DATABASE_NAME` to the database you want the app to use. The Meshy key is required for model generation.
 
-Run `python app.py` and open http://localhost:1100. Flask saves visitor activity in MongoDB's `sardines` collection, keyed by the IP address Flask sees. Visitors sharing an IP share the same record. Localhost activity is saved under the loopback address. For local testing, ipwho.is looks up the Flask server’s public internet connection.
+Run `python app.py` and open http://localhost:1100. Flask creates a visitor profile in MongoDB's `sardines` collection when a generated head is successfully saved. Click and tab activity updates existing profiles. Visitors sharing an IP share the same record. Localhost activity is saved under the loopback address. For local testing, ipwho.is looks up the Flask server’s public internet connection.
 
 ## Deploying on Render
 
