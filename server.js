@@ -41,22 +41,16 @@ const staticFiles = {
   "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
 // allow both the short page routes and their html aliases
-const pagePaths = new Set(["/welcome", "/welcome.html", "/intro", "/intro.html", "/index.html"]);
+const pagePaths = new Set(["/", "/welcome", "/welcome.html", "/intro", "/intro.html", "/index.html"]);
 
 const server = http.createServer(async (req, res) => {
   // parse the request path and query parameters together
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
-    // open the welcome page from the root
-    if (req.method === "GET" && url.pathname === "/") {
-      res.writeHead(302, { Location: "/welcome", "Cache-Control": "no-store" });
-      return res.end();
-    }
-
     // let flask manage task ownership, generation, and model storage
     const task = /^\/api\/tasks\/[\w-]+(\/save)?$/.exec(url.pathname);
     const start = req.method === "POST" && url.pathname === "/api/image-to-3d";
-    const profilePost = req.method === "POST" && ["/log", "/prompt"].includes(url.pathname);
+    const profilePost = req.method === "POST" && ["/log", "/prompt", "/api/objects"].includes(url.pathname);
     if (start || profilePost || (task && req.method === (task[1] ? "POST" : "GET"))) {
       // forward the socket address and task token needed to identify the visitor
       const r = await fetch(FLASK_ORIGIN + url.pathname, {
@@ -95,9 +89,12 @@ const server = http.createServer(async (req, res) => {
     )) {
       const r = await fetch(FLASK_ORIGIN + url.pathname + url.search, {
         headers: { "X-Shop-Visitor-IP": req.socket.remoteAddress },
+        redirect: "manual",
       });
       // avoid stale gallery and click data from the browser cache
       res.setHeader("Cache-Control", "no-store");
+      const location = r.headers.get("location");
+      if (location) res.setHeader("Location", location);
       return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get("content-type"));
     }
 

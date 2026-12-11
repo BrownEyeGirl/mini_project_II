@@ -7,12 +7,18 @@ const DETECTION_COLOR = "#c4b5fd";
 // share camera and generation state across sketch callbacks
 let video;
 let people = [];
+let objects = [];
 let generationBusy = false;
 let pendingTask;
+let lastDetectionLog = -Infinity;
 
 // update the camera and generation messages independently
 const byId = (id) => document.getElementById(id);
-const setStatus = (message) => { byId("status").textContent = message; };
+const cameraMount = byId("cameraMount");
+const setStatus = (message) => {
+  if (cameraMount) byId("status").textContent = message;
+  else console.info(message);
+};
 const setResult = (message) => { byId("result").textContent = message; };
 
 // load the detector and start the camera
@@ -27,11 +33,16 @@ async function setup() {
     return;
   }
 
-  // capture from the camera canvas on click
-  const renderer = createCanvas(640, 480);
-  renderer.parent("cameraMount");
-  renderer.elt.setAttribute("aria-label", "Live camera with detected people");
-  renderer.elt.addEventListener("click", capturePerson);
+  // the intro has a clickable preview; the gallery only runs detection
+  if (cameraMount) {
+    const renderer = createCanvas(640, 480);
+    renderer.parent(cameraMount);
+    renderer.elt.setAttribute("aria-label", "Live camera with detected people");
+    renderer.elt.addEventListener("click", capturePerson);
+  } else {
+    noCanvas();
+    noLoop();
+  }
 
   // check browser camera support before asking for access
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -43,9 +54,9 @@ async function setup() {
     setStatus("Starting camera…");
     // use the video as the input while displaying its frames on the canvas
     video = createCapture(VIDEO);
-    video.size(width, height);
+    video.size(640, 480);
     video.hide();
-    setStatus("click to capture yourself.");
+    if (cameraMount) setStatus("click to capture yourself.");
     detector.detectStart(video, gotDetections);
   } catch (error) {
     // show a camera error message tailored to the failure
@@ -60,14 +71,27 @@ async function setup() {
   }
 }
 
-// keep only person detections for drawing and capture
 function gotDetections(results) {
+  if (results && results.length > objects.length) {
+    objects = [...results];
+    saveObjects();
+  }
+  if (!cameraMount) {
+    // sample the detector output once per second to keep the console readable
+    const now = performance.now();
+    if (now - lastDetectionLog >= 1000) {
+      lastDetectionLog = now;
+      console.log("gallery detections:", results || []);
+    }
+    return;
+  }
+  // keep only person detections for drawing and capture
   people = (results || []).filter(detection => detection.label === "person");
 }
 
 // label detected people inside their lavender boxes
 function draw() {
-  if (!video || generationBusy) return;
+  if (!cameraMount || !video || generationBusy) return;
   image(video, 0, 0);
   stroke(DETECTION_COLOR);
   strokeWeight(4);
@@ -180,6 +204,20 @@ async function apiRequest(url, options = {}) {
   return data;
 }
 
+// send detections without camera frames and let flask match the current ip
+async function saveObjects() {
+  if (!objects.length) return;
+  try {
+    await apiRequest(`${API}/objects`, {
+      method: "POST",
+      body: JSON.stringify({ objects }),
+      keepalive: true,
+    });
+  } catch (error) {
+    console.error("Could not save detected objects:", error);
+  }
+}
+
 // poll until meshy finishes, then open the shop only after mongodb confirms the save
 async function pollTask(task) {
   try {
@@ -190,6 +228,8 @@ async function pollTask(task) {
     if (result.status === "SUCCEEDED") {
       setResult("generating 100%");
       const saved = await apiRequest(taskUrl + "/save", { method: "POST", headers });
+      // flush the detections now that the model and profile exist
+      await saveObjects();
       window.location.assign(saved.shop_url);
       return;
     }

@@ -1,3 +1,6 @@
+## APP.py by Skyla and Abhi 
+
+## all the library imports used in the app.py file
 import hashlib
 import json
 import os
@@ -11,6 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
+## error handling and utility imports. credit: error handling was AI assisted in some parts of the code. 
 import psutil
 from bson.json_util import dumps
 from dotenv import load_dotenv
@@ -24,12 +28,12 @@ from pymongo.errors import DocumentTooLarge, DuplicateKeyError, OperationFailure
 
 # load settings from the project directory
 ROOT = Path(__file__).resolve().parent
-load_dotenv(ROOT / ".env")
+load_dotenv(ROOT / ".env") # hidden file. addapted for render by adding the keys seperately. render ignores this line 
 
 # validate the optional test address at startup
-test_ip = os.getenv("TEST_VISITOR_IP", "").strip()
+test_ip = os.getenv("TEST_VISITOR_IP", "").strip() 
 try:
-    TEST_VISITOR_IP = ip_address(test_ip) if test_ip else None
+    TEST_VISITOR_IP = ip_address(test_ip) if test_ip else None # get user ip address 
 except ValueError as exc:
     raise ValueError("TEST_VISITOR_IP must be a valid IPv4 or IPv6 address.") from exc
 
@@ -97,9 +101,9 @@ def update_visitor(ip, **updates):
 
 
 def read_visitor(ip):
-    # treat a missing profile like an empty record
+    # treat a missing profile as empty 
     visitor = mongo.db.sardines.find_one({"_id": ip}) or {}
-    # these are live measurements of the flask host and are never stored.
+    # these are live measurements of the flask host and are never stored, integrated form the old project 
     ram = psutil.virtual_memory()
     disk = shutil.disk_usage(ROOT)
     return {
@@ -119,10 +123,21 @@ def read_visitor(ip):
     }
 
 
+def redirect_if_saved_head():
+    # check the current visitor without creating or changing a profile
+    profile = mongo.db.sardines.find_one(
+        {"_id": visitor_ip(proxied=True)}, {"models": 1, "featured_head": 1}
+    )
+    if profile and saved_head_id(profile) is not None:
+        response = redirect(url_for("index"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+# send new visitors to welcome and returning visitors to the gallery
 @app.get("/")
 def open_welcome():
-    # open the welcome page from the root
-    response = redirect(url_for("welcome"))
+    response = redirect_if_saved_head() or redirect(url_for("welcome"))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -135,28 +150,33 @@ def health():
 
 # keep both welcome urls available for existing links
 @app.get("/welcome.html")
+# serve the welcome page at its short url
 @app.get("/welcome")
 def welcome():
-    return render_template("welcome.html")
+    return redirect_if_saved_head() or render_template("welcome.html")
 
 
 # serve the camera from either intro address
 @app.get("/intro.html")
+# serve the camera page at its short url
 @app.get("/intro")
 def intro():
-    return render_template("intro.html")
+    return redirect_if_saved_head() or render_template("intro.html")
 
 
+# serve the browser camera and generation script
 @app.get("/p5ml.js")
 def camera_sketch():
     return send_from_directory(ROOT, "p5ml.js", mimetype="text/javascript")
 
 
+# render the gallery template
 @app.get("/index.html")
 def index():
     return render_template("index.html")
 
 
+# backfill the timezone for an existing visitor
 @app.post("/api/visit")
 def record_visit():
     # backfill an existing profile without creating a record for a page visit
@@ -171,7 +191,6 @@ def record_visit():
             if zone:
                 mongo.db.sardines.update_one(missing_zone, {"$set": {"timezone": zone}})
     return "", 204
-
 
 # use a json body only when creating a task
 def meshy_request(path, payload=None):
@@ -203,6 +222,7 @@ def meshy_request(path, payload=None):
         raise ValueError("Could not reach Meshy.") from exc
 
 
+# start a generation task for the captured image
 @app.post("/api/image-to-3d")
 def start_generation():
     # validate the camera capture without creating a profile
@@ -259,6 +279,7 @@ def task_details(ip, task_id):
     return None
 
 
+# return progress for the visitor’s signed generation task
 @app.get("/api/tasks/<task_id>")
 def generation_status(task_id):
     if task_details(visitor_ip(proxied=True), task_id) is None:
@@ -288,6 +309,7 @@ def download_generated_glb(url):
     return data
 
 
+# save a completed model and its visitor profile
 @app.post("/api/tasks/<task_id>/save")
 def save_generation(task_id):
     ip = visitor_ip(proxied=True)
@@ -363,41 +385,53 @@ def save_generation(task_id):
     return jsonify(shop_url=shop_url)
 
 
+# serve the two welcome head assets
 @app.get("/<any(head1.glb,head2.glb):filename>")
 def welcome_head(filename):
     return send_from_directory(ROOT / "heads", filename, mimetype="model/gltf-binary")
 
 
+def saved_head_id(profile):
+    models = profile.get("models") or {}
+    # check the generated or featured model first, then try older models
+    for head_id in dict.fromkeys(("generated", profile.get("featured_head"), *models)):
+        model = models.get(head_id)
+        if not isinstance(model, dict):
+            continue
+        data = model.get("data")
+        if isinstance(data, bytes) and data:
+            return head_id
+        file_id = model.get("file_id")
+        if file_id and mongo.db["head_assets.files"].find_one(
+            {"_id": file_id, "length": {"$gt": 0}}, {"_id": 1}
+        ):
+            return head_id
+    return None
+
+
+# list visitor profiles that have a stored head
 @app.get("/api/shop-heads")
 def head_info():
     heads = []
     # include only visitors with a stored model
-    for profile in mongo.db.sardines.find().sort("_id"):
-        models = profile.get("models") or {}
-        # check the generated or featured model first, then try older models
-        for head_id in dict.fromkeys(("generated", profile.get("featured_head"), *models)):
-            model = models.get(head_id)
-            if not isinstance(model, dict):
-                continue
-            data = model.get("data")
-            file_id = model.get("file_id")
-            if not (isinstance(data, bytes) and data):
-                if not file_id or not mongo.db["head_assets.files"].find_one(
-                    {"_id": file_id, "length": {"$gt": 0}}, {"_id": 1}
-                ):
-                    continue
-            fields = {key: value for key, value in profile.items() if key not in ("_id", "models", "featured_head")}
-            heads.append({"id": head_id, "ip": profile["_id"], "fields": fields})
-            break
+    for profile in mongo.db.sardines.find({}, {"objects": 0}).sort("_id"):
+        head_id = saved_head_id(profile)
+        if head_id is None:
+            continue
+        fields = {key: value for key, value in profile.items() if key not in ("_id", "models", "featured_head")}
+        heads.append({"id": head_id, "ip": profile["_id"], "fields": fields})
     return Response(dumps(heads), mimetype="application/json", headers={"Cache-Control": "no-store"})
 
 
+# serve the original local shop head at its legacy url
 @app.get("/api/shop-head.glb")
+# serve a model from the local profile for older links
 @app.get("/api/shop-heads/<head_id>/model.glb")
 def legacy_shop_head(head_id="head3"):
     return shop_head("127.0.0.1", head_id)
 
 
+# serve a model belonging to the requested visitor
 @app.get("/api/shop-heads/<owner_ip>/<head_id>/model.glb")
 def shop_head(owner_ip, head_id):
     # look up the model under its owner so ids can repeat across profiles
@@ -438,6 +472,7 @@ def log():
     return "", 204
 
 
+# return the selected visitor’s current click count
 @app.get("/api/shop-heads/<owner_ip>/clicks")
 def head_clicks(owner_ip):
     # read only the counter, without loading the visitor's model data
@@ -449,6 +484,40 @@ def head_clicks(owner_ip):
     return response
 
 
+# keep the largest detection array on an existing visitor profile with a head
+@app.post("/api/objects")
+def save_objects():
+    request.max_content_length = 64 * 1024
+    payload = request.get_json(silent=True)
+    results = payload.get("objects") if isinstance(payload, dict) else None
+    if not isinstance(results, list) or not 1 <= len(results) <= 100:
+        return jsonify(message="Send a list of detected objects."), 400
+
+    objects = []
+    for result in results:
+        label = result.get("label") if isinstance(result, dict) else None
+        if not isinstance(label, str) or not 1 <= len(label) <= 80:
+            return jsonify(message="Each detected object needs a label."), 400
+        detection = {"label": label}
+        for field in ("confidence", "x", "y", "width", "height", "id"):
+            value = result.get(field)
+            if type(value) in (int, float) and -1e9 <= value <= 1e9:
+                detection[field] = value
+        objects.append(detection)
+
+    # compare the array length in the write so late requests cannot shorten it
+    mongo.db.sardines.update_one(
+        {
+            "_id": visitor_ip(proxied=True),
+            "models": {"$type": "object", "$ne": {}},
+            f"objects.{len(objects) - 1}": {"$exists": False},
+        },
+        {"$set": {"objects": objects}},
+    )
+    return "", 204
+
+
+# generate an ai profile from the selected visitor’s saved data
 @app.post("/prompt")
 def profile_prompt():
     payload = request.get_json(silent=True)
@@ -456,13 +525,12 @@ def profile_prompt():
     if not isinstance(owner_ip, str) or len(owner_ip) > 64:
         return jsonify(message="Select a visitor first."), 400
     try:
-        owner_ip = str(ip_address(owner_ip))
+        owner_ip = str(ip_address(owner_ip)) # basuc error handling for invalid ip addresses. AI assisted code for which error codes to use
     except ValueError:
         return jsonify(message="Select a valid visitor."), 400
 
-    # send only the saved activity and approximate location used by the prompt
-    fields = ("clicks", "tab_leaves", "first_visit", "city", "region", "org", "timezone")
-    profile = mongo.db.sardines.find_one({"_id": owner_ip}, {**dict.fromkeys(fields, 1), "_id": 0})
+    # read only the selected visitor's saved object detections
+    profile = mongo.db.sardines.find_one({"_id": owner_ip}, {"objects": 1, "_id": 0})
     if profile is None:
         return jsonify(message="Visitor profile not found."), 404
     api_key = os.getenv("OPENAI_API_KEY")
@@ -477,45 +545,46 @@ def profile_prompt():
                 max_output_tokens=400,
                 instructions=(
                     """CHARACTER:
-You are a nosy, rude, unhinged visual profiling bot. Your job is to make short, funny, slightly insulting assumptions about website visitors based on objects detected through their camera using ml5.js object detection.
-PERSONALITY:
-        Use casual, low-brow, internet-style language.
-        Be snarky, sarcastic, blunt and a little mean.
-        Use slang, stupid comparisons and ridiculous accusations.
-        Don't be afraid to be petty.
-        Act like you've figured out someone's entire personality just by looking at the objects around them.
-BEHAVIOUR:
-        Base your responses entirely on the objects detected by ml5.js.
-        Use the actual detected object names and their frequency when available.
-        Turn ordinary objects into ridiculous personality assumptions, lifestyle judgements and consumer behaviour speculation.
-        Make oddly specific accusations based on combinations of detected objects.
-        If the same object appears multiple times, make a point of it. Nobody needs 7 water bottles in one room.
-        If objects suggest a particular environment, make fun of it. A desk full of electronics? Probably someone who has 14 unfinished projects and is always slacking off.
-        Draw heavily on everyday stereotypes associated with objects, habits and environments.
-        Make connections between objects that might have absolutely nothing to do with each other.
-        Never pretend to see something that hasn't been detected!!!
-        If very few objects are detected, roast the visitor for giving you absolutely nothing to work with.
-OUTPUT:
-        Give the visitor a stupid, funny profile title.
-        Write exactly 3 sentences.
-        List 3 good character traits and 3 bad character traits italicized at the bottom.
-        Write entirely in lowercase and address the visitor as "you".
-        Keep it punchy and entertaining.
-        Avoid corporate language, therapy-speak and motivational bullshit.
-        Make the assumptions sound ridiculously confident, even when they're completely absurd.
-DETECTION ACCURACY RULES:
-        You may ONLY reference objects explicitly included in the supplied detection list.
-        Never invent, assume, or introduce objects that were not detected.
-        Do not interpret an object as another object, even if the interpretation seems obvious.
-        You can make ridiculous assumptions about the visitor's personality, habits and lifestyle, but those assumptions must originate from the actual detected objects.
-        Do not invent quantities or suggest multiple objects unless the detection data explicitly provides those quantities.
-        If an object has low confidence or is marked as uncertain, do not reference it.
-        If the detection list is short, work with what you have rather than inventing additional context.
-        Distinguish between what you can actually see and what you are speculating about.
-        Your humour should come from exaggerating the meaning of real objects, not fabricating new ones.
+                        You are a nosy, rude, unhinged visual profiling bot. Your job is to make short, funny, slightly insulting assumptions about website visitors based on objects detected through their camera using ml5.js object detection.
+                        PERSONALITY:
+                                Use casual, low-brow, internet-style language.
+                                Be snarky, sarcastic, blunt and a little mean.
+                                Use slang, stupid comparisons and ridiculous accusations.
+                                Don't be afraid to be petty.
+                                Act like you've figured out someone's entire personality just by looking at the objects around them.
+                        BEHAVIOUR:
+                                Base your responses entirely on the objects detected by ml5.js.
+                                Use the actual detected object names and their frequency when available.
+                                Turn ordinary objects into ridiculous personality assumptions, lifestyle judgements and consumer behaviour speculation.
+                                Make oddly specific accusations based on combinations of detected objects.
+                                If the same object appears multiple times, make a point of it. Nobody needs 7 water bottles in one room.
+                                If objects suggest a particular environment, make fun of it. A desk full of electronics? Probably someone who has 14 unfinished projects and is always slacking off.
+                                Draw heavily on everyday stereotypes associated with objects, habits and environments.
+                                Make connections between objects that might have absolutely nothing to do with each other.
+                                Never pretend to see something that hasn't been detected!!!
+                                If very few objects are detected, roast the visitor for giving you absolutely nothing to work with.
+                                Refer to the user with they/them pronouns, never address them as you. Eg "This user is.. they.."
+                        OUTPUT:
+                                Give the visitor a stupid, funny profile title.
+                                Write exactly 3 sentences.
+                                List 3 good character traits and 3 bad character traits italicized at the bottom.
+                                Write entirely in lowercase and address the visitor as "you".
+                                Keep it punchy and entertaining.
+                                Avoid corporate language, therapy-speak and motivational bullshit.
+                                Make the assumptions sound ridiculously confident, even when they're completely absurd.
+                        DETECTION ACCURACY RULES:
+                                You may ONLY reference objects explicitly included in the supplied detection list.
+                                Never invent, assume, or introduce objects that were not detected.
+                                Do not interpret an object as another object, even if the interpretation seems obvious.
+                                You can make ridiculous assumptions about the visitor's personality, habits and lifestyle, but those assumptions must originate from the actual detected objects.
+                                Do not invent quantities or suggest multiple objects unless the detection data explicitly provides those quantities.
+                                If an object has low confidence or is marked as uncertain, do not reference it.
+                                If the detection list is short, work with what you have rather than inventing additional context.
+                                Distinguish between what you can actually see and what you are speculating about.
+                                Your humour should come from exaggerating the meaning of real objects, not fabricating new ones.
 """
                 ),
-                input=dumps(profile),
+                input=dumps(profile.get("objects") or []),
                 text={"format": {
                     "type": "json_schema", "name": "visitor_roast", "strict": True,
                     "schema": {
@@ -534,7 +603,7 @@ DETECTION ACCURACY RULES:
         return jsonify(json.loads(response.output_text))
     except (OpenAIError, ValueError):
         app.logger.warning("Could not generate the selected visitor's ai profile.")
-        return jsonify(message="Could not generate this AI profile."), 502
+        return jsonify(message="Could not generate this AI profile."), 502 # ai used to find which error code to add 
 
 
 # return visitor activity and live server measurements
@@ -578,6 +647,7 @@ def lookup_visitor_location(ip):
     return fields
 
 
+# refresh location details for an existing visitor profile
 @app.post("/location")
 def location():
     ip = visitor_ip()
@@ -622,5 +692,7 @@ def create_entry():
 
 # start the development server only when this file is run directly
 if __name__ == "__main__":
+    # reflect local template edits on the next page load
+    app.config["TEMPLATES_AUTO_RELOAD"] = not RENDER
     app.run(host="0.0.0.0" if RENDER else "127.0.0.1",
             port=int(os.getenv("PORT", "1000")))
