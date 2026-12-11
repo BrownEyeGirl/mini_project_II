@@ -1,14 +1,12 @@
 /* ml5 coco-ssd camera sketch and generation controls. */
-// set the target polycount and preview zoom
+// set the target polycount
 const LOW_POLY = 300;
 const API = "/api";
+const DETECTION_COLOR = "#c4b5fd";
 
-// share the latest camera and capture state across sketch callbacks
+// share camera and generation state across sketch callbacks
 let video;
-let detector;
-let detections = [];
-let captured = null;
-let canvasElement;
+let people = [];
 let generationBusy = false;
 let pendingTask;
 
@@ -19,6 +17,7 @@ const setResult = (message) => { byId("result").textContent = message; };
 
 // load the detector and start the camera
 async function setup() {
+  let detector;
   try {
     detector = await ml5.objectDetection("cocossd");
   } catch (error) {
@@ -28,11 +27,11 @@ async function setup() {
     return;
   }
 
-  // attach the sketch to the camera panel and label the canvas
+  // capture from the camera canvas on click
   const renderer = createCanvas(640, 480);
   renderer.parent("cameraMount");
-  renderer.elt.setAttribute("aria-label", "Live camera with detected objects");
-  canvasElement = renderer.elt;
+  renderer.elt.setAttribute("aria-label", "Live camera with detected people");
+  renderer.elt.addEventListener("click", capturePerson);
 
   // check browser camera support before asking for access
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -46,7 +45,7 @@ async function setup() {
     video = createCapture(VIDEO);
     video.size(width, height);
     video.hide();
-    setStatus("Click an object to capture it.");
+    setStatus("click to capture yourself.");
     detector.detectStart(video, gotDetections);
   } catch (error) {
     // show a camera error message tailored to the failure
@@ -61,45 +60,47 @@ async function setup() {
   }
 }
 
-// replace the previous detections with the latest callback result
+// keep only person detections for drawing and capture
 function gotDetections(results) {
-  detections = results || [];
+  people = (results || []).filter(detection => detection.label === "person");
 }
 
-// overlay the latest detections on the live camera frame
+// label detected people inside their lavender boxes
 function draw() {
-  if (!video) return;
+  if (!video || generationBusy) return;
   image(video, 0, 0);
-  // draw a bounding box for each detected object
-  for (const detection of detections) {
-    stroke(0, 255, 0);
-    strokeWeight(4);
-    noFill();
+  stroke(DETECTION_COLOR);
+  strokeWeight(4);
+  noFill();
+  drawingContext.save();
+  drawingContext.font = "24px Bristol, cursive";
+  drawingContext.fillStyle = DETECTION_COLOR;
+  drawingContext.textBaseline = "top";
+  for (const detection of people) {
     rect(detection.x, detection.y, detection.width, detection.height);
-
-    // place the label just inside the top of its box
-    noStroke();
-    fill(255);
-    textSize(24);
-    text(detection.label, detection.x + 10, detection.y + 24);
+    const label = detection.id == null ? detection.label : `${detection.label} ${detection.id}`;
+    drawingContext.fillText(label, detection.x + 8, detection.y + 6);
   }
+  drawingContext.restore();
 }
 
-// choose the smallest detection box containing the click
-function mousePressed(event) {
-  // ignore presses outside the camera canvas
-  if (!video || event?.target !== canvasElement) return;
-  const x = mouseX;
-  const y = mouseY;
-  // test the pointer against each detection before sorting by area
-  const hit = detections
+// convert the click to sketch coordinates and choose the smallest person box it hits
+function capturePerson(event) {
+  if (!video || generationBusy) return;
+  const bounds = event.currentTarget.getBoundingClientRect();
+  const x = (event.clientX - bounds.left) * width / bounds.width;
+  const y = (event.clientY - bounds.top) * height / bounds.height;
+  const hit = people
     .filter((d) => x >= d.x && x <= d.x + d.width && y >= d.y && y <= d.y + d.height)
     .sort((a, b) => a.width * a.height - b.width * b.height)[0];
-  if (hit) captureObject(hit);
+  if (!hit) return;
+  if (pendingTask) return generateHead();
+  const image = captureImage(hit);
+  if (image) return generateHead(image);
 }
 
 // crop the source video into a square image for generation
-function captureObject(detection) {
+function captureImage(detection) {
   const pad = 0.12;
   const source = video.elt;
   // convert from canvas coordinates to source video pixels
@@ -125,31 +126,28 @@ function captureObject(detection) {
   context.drawImage(source, x, y, w, h,
     (side - w * scale) / 2, (side - h * scale) / 2, w * scale, h * scale);
 
-  // use the same encoded image for the thumbnail and the request
-  captured = { image: output.toDataURL("image/jpeg", 0.92), label: detection.label };
-  byId("thumb").src = captured.image;
-  byId("btnGen").disabled = generationBusy;
-  setStatus(`Captured: ${detection.label}`);
+  return output.toDataURL("image/jpeg", 0.92);
 }
 
-// submit the captured image and wait for a model
-byId("btnGen").addEventListener("click", async () => {
-  if (generationBusy || (!captured && !pendingTask)) return;
+// leave the camera view as soon as generation starts
+async function generateHead(image) {
   generationBusy = true;
-  byId("btnGen").disabled = true;
+  byId("capture-error").textContent = "";
+  setResult("generating 0%");
+  byId("capture-page").hidden = true;
+  byId("generation").hidden = false;
   try {
     // resume an existing task after a temporary polling or save error
     if (!pendingTask) {
-      setResult("Sending to Meshy…");
       const task = await apiRequest(`${API}/image-to-3d`, {
         method: "POST",
         body: JSON.stringify({
-          image_url: captured.image,
+          image_url: image,
           ai_model: "meshy-t2",
           target_polycount: LOW_POLY,
           should_texture: true,
           texture_model: "meshy-7",
-          texture_prompt: `a realistic ${captured.label}`,
+          texture_prompt: "a realistic person",
           target_formats: ["glb"],
         }),
       });
@@ -160,7 +158,7 @@ byId("btnGen").addEventListener("click", async () => {
   } catch (error) {
     showFailure(error);
   }
-});
+}
 
 // share json parsing and error handling across api requests
 async function apiRequest(url, options = {}) {
@@ -181,7 +179,7 @@ async function pollTask(task) {
     const headers = { "X-Generation-Token": task.token };
     const result = await apiRequest(taskUrl, { headers });
     if (result.status === "SUCCEEDED") {
-      setResult("Saving your head…");
+      setResult("generating 100%");
       const saved = await apiRequest(taskUrl + "/save", { method: "POST", headers });
       window.location.assign(saved.shop_url);
       return;
@@ -190,7 +188,7 @@ async function pollTask(task) {
       pendingTask = undefined;
       throw new Error(result.task_error?.message || "Meshy could not generate the model.");
     }
-    setResult(`Generating… ${result.progress || 0}%`);
+    setResult(`generating ${result.progress || 0}%`);
     window.setTimeout(() => pollTask(task), 5000);
   } catch (error) {
     showFailure(error);
@@ -202,9 +200,9 @@ function showFailure(error) {
   console.error(error);
   generationBusy = false;
   const message = error instanceof TypeError ? "Could not reach the app server." : error.message;
-  setResult(message);
-  byId("btnGen").textContent = pendingTask ? "Retry" : "Generate 3D";
-  byId("btnGen").disabled = false;
+  byId("capture-error").textContent = message;
+  byId("generation").hidden = true;
+  byId("capture-page").hidden = false;
 }
 
 // release the camera when leaving the page

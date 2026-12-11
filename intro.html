@@ -9,49 +9,38 @@
 <script src="{{ url_for('camera_sketch') }}" defer></script>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; background: #000; color: #fff; font: 14px/1.5 system-ui, sans-serif; }
-  main { width: min(100%, 760px); margin: 0 auto; padding: 16px; }
-  /* keep the camera and its controls within the same panel */
-  .box { border: 1px solid #fff; position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-  canvas { width: 100%; display: block; cursor: crosshair; }
-  /* place capture and generation status under the camera */
-  .bar { display: flex; align-items: center; gap: 12px; padding: 10px; border-top: 1px solid #fff; }
-  #thumb { width: 48px; height: 48px; object-fit: contain; border: 1px solid #fff; background: #fff; }
-  /* reserve the thumbnail space before the first capture */
-  #thumb:not([src]) { visibility: hidden; }
-  #status { flex: 1; }
-  button { background: #fff; color: #000; border: 0; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
-  /* indicate when generation is unavailable */
-  button:disabled { opacity: .3; cursor: not-allowed; }
-  a { color: #fff; }
-  /* leave room above the panels for the shop link */
+  body { margin: 0; background: #fff; color: #111; font: 24px/1.4 'Bristol', cursive; }
+  main { width: min(100%, 760px); margin: 0 auto; padding: 16px 16px 72px; }
+  #cameraMount canvas { width: 100% !important; height: auto !important; display: block; outline: 1px solid #000; cursor: crosshair; }
+  #status, #capture-error { margin: 16px 0 0; text-align: center; }
+  #capture-error:not(:empty) { font-size: 18px; }
   .shop-nav { padding: 8px 16px 0; }
-  .shop-link { display: inline-grid; width: 44px; height: 44px; place-items: center; }
+  .shop-link { display: inline-grid; width: 44px; height: 44px; place-items: center; color: inherit; }
   .shop-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-  .visitor-notice { margin: 0; padding: 0 16px 12px; }
+  /* show only the progress message while a generation is running */
+  #generation { position: fixed; inset: 0; display: grid; place-items: center; background: #fff; text-align: center; }
+  #generation[hidden] { display: none; }
+  #result { margin: 0; font-size: clamp(32px, 6vw, 64px); }
 </style>
 {% endblock %}
 
 {% block page_body %}
-<nav class="shop-nav" aria-label="Shop">
-  <a class="shop-link" href="{{ url_for('index') }}" aria-label="Close intro and open the shop">
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-      <path d="M4 4l12 12M16 4L4 16" />
-    </svg>
-  </a>
-</nav>
-<main>
-  <div class="box">
-    <!-- mount the live camera above the capture controls -->
+<div id="capture-page">
+  <nav class="shop-nav" aria-label="Shop">
+    <a class="shop-link" href="{{ url_for('index') }}" aria-label="Close intro and open the shop">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M4 4l12 12M16 4L4 16" />
+      </svg>
+    </a>
+  </nav>
+  <main>
     <div id="cameraMount"></div>
-    <!-- keep capture feedback and the generation button together -->
-    <div class="bar">
-      <img id="thumb" alt="" />
-      <span id="status">Starting camera…</span>
-      <button id="btnGen" disabled>Generate 3D</button>
-    </div>
-    <div class="bar" role="status"><span id="result">Click an object in the camera, then Generate 3D.</span></div>
-  </div>
-</main>
-<p class="visitor-notice">This project records visits by IP address and uses ipwho.is for approximate location and network details. Generating sends your capture to Meshy and saves the resulting head to your visitor profile.</p>
+    <p id="status" role="status">Starting camera…</p>
+    <p id="capture-error" role="alert"></p>
+  </main>
+  <footer class="visitor-notice">This project records visits by IP address and uses ipwho.is for approximate location and network details. Generating sends your capture to Meshy and saves the resulting head to your visitor profile.</footer>
+</div>
+<div id="generation" hidden>
+  <p id="result" role="status">generating 0%</p>
+</div>
 {% endblock %}
