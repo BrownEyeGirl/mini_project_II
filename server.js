@@ -93,9 +93,13 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, Buffer.from(await r.arrayBuffer()), "model/gltf-binary");
     }
 
-    // fetch the shared shop head from the local flask server
-    if (req.method === "GET" && url.pathname === "/api/shop-head.glb") {
-      const r = await fetch("http://127.0.0.1:1111/api/shop-head.glb");
+    // fetch head information or model data from the local flask server
+    if (req.method === "GET" && (
+      url.pathname === "/api/shop-head.glb" ||
+      url.pathname === "/api/shop-heads" ||
+      /^\/api\/shop-heads\/(?:[^/]+\/)?[^/]+\/model\.glb$/.test(url.pathname)
+    )) {
+      const r = await fetch("http://127.0.0.1:1111" + url.pathname);
       res.setHeader("Cache-Control", "no-store");
       return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get("content-type"));
     }

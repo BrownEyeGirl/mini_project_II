@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
+# Auto detect text files and perform LF normalization. Fixes bug in Git for Windows that causes files to be treated as binary and not normalized so GLB loads
 * text=auto

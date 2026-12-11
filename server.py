@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 import psutil
+from bson.json_util import dumps
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from flask_pymongo import PyMongo
@@ -101,14 +102,32 @@ def model(filename):
     return send_from_directory(ROOT, filename, mimetype="model/gltf-binary")
 
 
+@app.get("/api/shop-heads")
+def head_info():
+    heads = []
+    # associate each model with the visitor document that contains it
+    for profile in mongo.db.sardines.find({"models": {"$type": "object"}}).sort("_id"):
+        owner_ip = profile["_id"]
+        fields = {key: value for key, value in profile.items() if key not in ("_id", "models")}
+        for head_id, model in sorted(profile["models"].items()):
+            data = model.get("data") if isinstance(model, dict) else None
+            if isinstance(data, bytes) and data:
+                heads.append({"id": head_id, "ip": owner_ip, "fields": fields})
+    return Response(dumps(heads), mimetype="application/json", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/shop-head.glb")
-def shop_head():
-    # read the shared shop model from the local visitor profile used for the upload
-    profile = mongo.db.sardines.find_one(
-        {"_id": "127.0.0.1"},
-        {"models.head3.data": 1, "_id": 0},
-    ) or {}
-    data = profile.get("models", {}).get("head3", {}).get("data")
+@app.get("/api/shop-heads/<head_id>/model.glb")
+def legacy_shop_head(head_id="head3"):
+    return shop_head("127.0.0.1", head_id)
+
+
+@app.get("/api/shop-heads/<owner_ip>/<head_id>/model.glb")
+def shop_head(owner_ip, head_id):
+    # look up the model under its owner so ids can repeat across profiles
+    profile = mongo.db.sardines.find_one({"_id": owner_ip}, {"models": 1}) or {}
+    model = (profile.get("models") or {}).get(head_id)
+    data = model.get("data") if isinstance(model, dict) else None
     if not isinstance(data, bytes) or not data:
         return jsonify(error="The shop head is missing from MongoDB."), 404
     return Response(data, mimetype="model/gltf-binary", headers={"Cache-Control": "no-store"})

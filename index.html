@@ -30,7 +30,7 @@
 			font: 14px/1.5 system-ui, sans-serif; color: #555; text-align: center;
 		}
 
-		/* ---------- product page ---------- */
+		/* ---------- head info page ---------- */
 		#detail {
 			position: fixed; inset: 0; background: var(--bg);
 			display: grid; grid-template-columns: 1fr 1fr; align-items: center;
@@ -67,7 +67,7 @@
 			display: none; align-items: center; justify-content: center;
 			color: #444; opacity: .7; transition: opacity .2s;
 		}
-		/* reveal the close button when the product view opens */
+		/* reveal the close button when the head info view opens */
 		#detail.open #close { display: flex; }
 		#close:hover { opacity: 1; }
 		#close svg { width: 16px; height: 16px; }
@@ -82,7 +82,7 @@
 			font-size: 11px; letter-spacing: .12em; color: #888;
 		}
 
-		/* constrain the product panel width on wide screens */
+		/* constrain the head info panel width on wide screens */
 		.panel-wrap { position: relative; justify-self: end; width: min(630px, 100%); }
 		/* put the blurred model behind the information panel */
 		#blur {
@@ -90,14 +90,12 @@
 			filter: blur(22px); opacity: .55; pointer-events: none;
 		}
 		.panel { position: relative; border: 1px solid var(--line); border-radius: 2px; }
-		/* divide product details into rows with shared borders */
-		.row { border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
-		.row:first-child { border-top: 0; }
-		.title { padding: 18px 36px; font-size: 26px; font-weight: 500; }
-		.price { padding: 34px 36px; font-size: 20px; font-weight: 500; }
-		.desc { padding: 22px 36px; font-size: 10.5px; line-height: 1.25; font-weight: 500; display: block; }
-		.specs { padding: 20px 36px; font-size: 10px; line-height: 1.3; font-weight: 500; display: block; min-height: 86px; }
-		.specs div { margin: 0; }
+		/* let long values such as checksums wrap inside the info panel */
+		.info-title { margin: 0; padding: 18px 36px; font-size: 26px; font-weight: 500; }
+		.info-fields { margin: 0; max-height: 50vh; overflow: auto; }
+		.info-fields div { border-top: 1px solid var(--line); padding: 12px 36px; }
+		.info-fields dt { font-size: 11px; font-weight: 600; }
+		.info-fields dd { margin: 4px 0 0; overflow-wrap: anywhere; text-transform: none; white-space: pre-wrap; }
 
 		/* keep the visitor notice visible along the bottom edge */
 		.visitor-notice {
@@ -105,11 +103,7 @@
 			margin: 0; padding: 6px 12px; background: var(--bg);
 			font: 12px var(--ui); text-align: center;
 		}
-		/* distinguish the buttons that request visitor data */
-		.visitor-data button { text-decoration: underline; margin-right: 12px; }
-		.visitor-data p { margin: 6px 0 0; }
-
-		/* stack the product view and allow scrolling on smaller screens */
+		/* stack the head info view and allow scrolling on smaller screens */
 		@media (max-width: 900px) {
 			html, body { overflow: auto; }
 			#site-title { font-size: 30px; height: 70px; }
@@ -131,7 +125,7 @@
 		<div id="status">Loading heads…</div>
 	</div>
 
-	<!-- product page -->
+	<!-- head info page -->
 	<section id="detail" aria-hidden="true">
 		<!-- give the icon button an accessible name -->
 		<button id="close" aria-label="Back to home">
@@ -140,7 +134,7 @@
 			</svg>
 		</button>
 
-		<!-- mount the product renderer above its controls hint -->
+		<!-- mount the head info renderer above its controls hint -->
 		<div class="viewer" id="viewer">
 			<div class="hint">Drag to rotate · scroll to zoom</div>
 		</div>
@@ -149,26 +143,9 @@
 			<!-- use a separate canvas for the blurred backdrop -->
 			<canvas id="blur"></canvas>
 			<div class="panel">
-				<!-- fill the name and number when a product is selected -->
-				<div class="row title">
-					<span id="p-name"></span>
-					<span id="p-number"></span>
-				</div>
-				<div class="row price" id="p-price"></div>
-				<div class="row desc" id="p-desc"></div>
-				<div class="row specs" id="p-specs"></div>
-				<!-- store the visitor field templates on the buttons -->
-				<div class="row specs visitor-data">
-					<button type="button" data-text="Clicks {clicks}, tab leaves {tab_leaves}.">Activity</button>
-					<button type="button" data-text="Location {city}, {region}. Network {org}." data-footer="First visit {first_visit}.">Network</button>
-					<button type="button" data-text="Server RAM {ram_free_gb} of {ram_total_gb} GB free. Server disk {disk_free_gb} of {disk_total_gb} GB free.">Server stats</button>
-					<!-- announce changes to the visitor data and request status -->
-					<div aria-live="polite">
-						<p id="output"></p>
-						<p id="footer"></p>
-						<p id="personality"></p>
-					</div>
-				</div>
+				<h2 class="info-title">Info</h2>
+				<!-- fill the panel with the selected head's visitor profile -->
+				<dl class="info-fields" id="head-fields"></dl>
 			</div>
 		</div>
 	</section>
@@ -186,10 +163,9 @@
 			if (!response.ok) throw new Error("Activity could not be saved.");
 		}
 
-		// capture the click before the button asks for its updated count.
-		let latestClick;
+		// record clicks in the visitor profile.
 		addEventListener("click", () => {
-			latestClick = log("clicks").catch(error => console.error(error));
+			log("clicks").catch(error => console.error(error));
 		}, { capture: true });
 
 		// count a tab leave when the document becomes hidden
@@ -198,58 +174,9 @@
 		});
 
 		// refresh the saved network details once per page load.
-		const locationRefresh = fetch("/location", { method: "POST" })
+		fetch("/location", { method: "POST" })
 			.catch(error => console.error(error));
 
-		// fill the selected button's placeholders with the latest visitor data.
-		const fill = (template, info) =>
-			template.replace(/\{(\w+)\}/g, (_, key) => info[key] ?? "?");
-
-		// track selection order so older responses cannot replace a newer result
-		let selection = 0;
-		document.querySelectorAll("button[data-text]").forEach(button => {
-			button.addEventListener("click", async () => {
-				const current = ++selection;
-				const output = document.getElementById("output");
-				const footer = document.getElementById("footer");
-				const personality = document.getElementById("personality");
-				// clear the previous selection while the request is in progress
-				output.textContent = "Loading visitor data…";
-				footer.textContent = "";
-				personality.textContent = "";
-
-				try {
-					// wait for the activity and network updates before reading the profile
-					await Promise.all([latestClick, locationRefresh]);
-					const response = await fetch("/info");
-					if (!response.ok) throw new Error("Visitor data unavailable.");
-					const info = await response.json();
-					// format the first visit using the browser locale
-					if (info.first_visit) {
-						info.first_visit = new Date(info.first_visit).toLocaleDateString();
-					}
-					// apply the response only if this selection is still current
-					if (current !== selection) return;
-					output.textContent = fill(button.dataset.text, info);
-					footer.textContent = fill(button.dataset.footer || "", info);
-				} catch (error) {
-					if (current === selection) output.textContent = error.message;
-					return;
-				}
-
-				// request the interpretation after the profile details are shown
-				personality.textContent = "Loading user assumptions…";
-				try {
-					const response = await fetch("/prompt");
-					if (!response.ok) throw new Error("Assumptions unavailable.");
-					const prompt = await response.text();
-					if (current === selection) personality.textContent = prompt;
-				// keep the profile details visible if the interpretation fails
-				} catch {
-					if (current === selection) personality.textContent = "Assumptions unavailable.";
-				}
-			});
-		});
 	</script>
 
 	<!-- map module imports for the shop renderer -->
@@ -270,39 +197,8 @@
 		import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 		import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
-		// =====================================================================
-		//  products: edit the text for each model here
-		// =====================================================================
-		// share the same specifications across the catalog
-		const SPECS = [ 'Height: 45 mm', 'Width: 33 mm', 'Thickness: 20 mm', '925 sterling silver weight: 40 g', 'Satin finish' ];
-		const PRODUCTS = [
-			{
-				name: 'Jacob Black',
-				number: '1401',
-				price: 299.99,
-				description: 'Keychain features Jacob Black, shaped by the rugged landscape of La Push. Detailed sculpting and hand-applied paint emphasize his raw strength, loyalty, and the inner conflict between instinct, friendship, and fate. When combined with Edward Cullen and Bella Swan, it completes the legendary love triangle at the core of the Twilight universe. An essential addition for completing the full collector set.',
-				specs: SPECS
-			},
-			{
-				name: 'Model two',          // <- change me
-				number: '1402',
-				price: 299.99,
-				description: 'Add the description for this model here.',
-				specs: SPECS
-			},
-			{
-				name: 'Model three',        // <- change me
-				number: '1403',
-				price: 299.99,
-				description: 'Add the description for this model here.',
-				specs: SPECS
-			}
-		];
-
-		// =====================================================================
-		//  shop settings
-		// =====================================================================
-		const COPIES_PER_HEAD = 40;   // 3 x 40 = 120 heads
+		// spread the floating copies across the stored heads
+		const HEAD_COUNT = 120;
 		const HEAD_SIZE = 0.25;       // base size of each head in world units
 		const SPEED = 0.1;            // same as 0.0001 * date.now() in the original, per second
 		const NEAR_DISTANCE = 1.2;    // how far from the camera a hovered head comes to rest
@@ -322,7 +218,7 @@
 
 		// track the visible scene separately from its picking scene
 		let camera, scene, pickingScene, renderer, pickingTexture;
-		let templates = [];
+		let headRecords = [];
 		let mouseX = 0, mouseY = 0;
 		let windowHalfX = window.innerWidth / 2;
 		let windowHalfY = window.innerHeight / 2;
@@ -382,21 +278,34 @@
 			const loader = new GLTFLoader();
 
 			try {
-				// load the mongodb model once and share it across the catalog
-				const gltf = await loader.loadAsync( '/api/shop-head.glb' );
-				const template = normalize( gltf.scene, HEAD_SIZE );
-				templates = PRODUCTS.map( () => template );
+				// pair each stored head record with its own model before making copies
+				const response = await fetch( '/api/shop-heads' );
+				if ( ! response.ok ) throw new Error( 'Head information is unavailable.' );
+				const records = await response.json();
+				if ( ! records.length ) {
+					statusEl.textContent = 'No heads are stored in MongoDB yet.';
+					return;
+				}
+				headRecords = await Promise.all( records.map( async ( record ) => {
+					const path = encodeURIComponent( record.ip ) + '/' + encodeURIComponent( record.id );
+					const gltf = await loader.loadAsync( '/api/shop-heads/' + path + '/model.glb' );
+					return { ...record, hash: '#info/' + path, template: normalize( gltf.scene, HEAD_SIZE ) };
+				} ) );
 			} catch ( err ) {
 				console.error( err );
-				statusEl.textContent = 'Could not load the shop head from MongoDB.';
+				statusEl.textContent = 'Could not load the heads from MongoDB.';
 				return;
 			}
 			statusEl.remove();
 
 			let index = 0;
-			templates.forEach( ( template, modelIndex ) => {
+			headRecords.forEach( ( record, modelIndex ) => {
+				const { template } = record;
+				const copies = Math.max( 1,
+					Math.floor( HEAD_COUNT / headRecords.length ) + ( modelIndex < HEAD_COUNT % headRecords.length ? 1 : 0 )
+				);
 
-				for ( let c = 0; c < COPIES_PER_HEAD; c ++ ) {
+				for ( let c = 0; c < copies; c ++ ) {
 
 					// vary each copy's starting position and scale
 					const object = SkeletonUtils.clone( template );
@@ -440,7 +349,7 @@
 
 			initDetail();
 
-			// open a product straight away if the address has #product/n
+			// open the head info directly when the url identifies a visitor and head
 			window.addEventListener( 'popstate', routeFromHash );
 			routeFromHash();
 
@@ -527,7 +436,7 @@
 		// use the hovered copy to open its catalog entry
 		function onClick() {
 
-			if ( hovered ) openProduct( hovered.modelIndex );
+			if ( hovered ) openInfo( hovered.modelIndex );
 
 		}
 
@@ -752,12 +661,11 @@
 		}
 
 		// ---------------------------------------------------------------------
-		//  product page
+		//  head info page
 		// ---------------------------------------------------------------------
 		// keep the detail renderer and controls separate from the shop
 		let dRenderer, dScene, dCamera, dControls, dModel, blurCtx;
-		let current = 0;
-		let cameFromShop = false;   // true when the product page was opened by clicking a head
+		let cameFromShop = false;   // true when the head info page was opened by clicking a head
 		const $ = ( id ) => document.getElementById( id );
 
 		function initDetail() {
@@ -797,7 +705,7 @@
 			new ResizeObserver( resizeDetail ).observe( viewer );
 
 			// the x takes you back to the floating heads
-			$( 'close' ).onclick = () => cameFromShop ? history.back() : closeProduct( true );
+			$( 'close' ).onclick = () => cameFromShop ? history.back() : closeInfo( true );
 
 		}
 
@@ -818,21 +726,21 @@
 
 		}
 
-		// sync the selected product with the url hash
+		// sync the selected head info with the url hash
 		function routeFromHash() {
 
-			const m = location.hash.match( /^#product\/(\d+)/ );
-			if ( m && PRODUCTS[ + m[ 1 ] ] && templates.length ) openProduct( + m[ 1 ], false );
-			else closeProduct( false );
+			const i = headRecords.findIndex( ( record ) => location.hash === record.hash );
+			if ( i >= 0 ) openInfo( i, false );
+			else closeInfo( false );
 
 		}
 
-		// switch to the selected product and optionally update browser history
-		function openProduct( i, push = true ) {
+		// switch to the selected head info and optionally update browser history
+		function openInfo( i, push = true ) {
 
-			if ( push ) history.pushState( null, '', '#product/' + i );
+			if ( push ) history.pushState( null, '', headRecords[ i ].hash );
 			cameFromShop = push || cameFromShop;
-			showProduct( i );
+			showInfo( i );
 
 			// clear hover and swap which view is interactive
 			setHovered( null );
@@ -848,8 +756,8 @@
 
 		}
 
-		// return to the shop and clear the product route when needed
-		function closeProduct( push = true ) {
+		// return to the shop and clear the head info route when needed
+		function closeInfo( push = true ) {
 
 			if ( push && location.hash ) history.pushState( null, '', location.pathname + location.search );
 			cameFromShop = false;
@@ -861,9 +769,9 @@
 
 			// stop the detail animation and resume the shop if assets are ready
 			if ( dRenderer ) dRenderer.setAnimationLoop( null );
-			if ( templates.length ) {
+			if ( headRecords.length ) {
 
-				// discard elapsed time from the time spent viewing the product
+				// discard elapsed time from the time spent viewing the head info
 				clock.getDelta();
 				renderer.setAnimationLoop( animateShop );
 
@@ -872,22 +780,29 @@
 		}
 
 		// populate the panel and replace the current detail model
-		function showProduct( i ) {
+		function showInfo( i ) {
 
-			current = i;
-			const p = PRODUCTS[ i ];
+			const record = headRecords[ i ];
+			const values = { 'ip address': record.ip, ...record.fields };
+			const fields = $( 'head-fields' );
+			fields.replaceChildren();
 
-			// write product text into the panel and format the price
-			$( 'p-name' ).textContent = p.name;
-			$( 'p-number' ).textContent = p.number;
-			$( 'p-price' ).textContent = '$ ' + p.price.toFixed( 2 );
-			$( 'p-desc' ).textContent = p.description;
-			$( 'p-specs' ).innerHTML = p.specs.map( ( s ) => `<div>${s}</div>` ).join( '' );
+			// render the stored visitor values as text
+			for ( const [ key, value ] of Object.entries( values ) ) {
+				const row = document.createElement( 'div' );
+				const label = document.createElement( 'dt' );
+				const detail = document.createElement( 'dd' );
+				label.textContent = key.replaceAll( '_', ' ' );
+				const storedValue = value?.$date ?? value;
+				detail.textContent = typeof storedValue === 'string' ? storedValue : JSON.stringify( storedValue, null, 2 );
+				row.append( label, detail );
+				fields.append( row );
+			}
 
 			// the model itself, with its own materials, shown large and facing you
 			if ( dModel ) dScene.remove( dModel );
-			dModel = SkeletonUtils.clone( templates[ i ] );
-			dModel.scale.setScalar( 1 / HEAD_SIZE );   // templates are head_size big -> make it 1 unit
+			dModel = SkeletonUtils.clone( record.template );
+			dModel.scale.setScalar( 1 / HEAD_SIZE );   // the template is head_size big -> make it 1 unit
 			dModel.rotation.y = - 0.35;                 // slight three-quarter turn, like the mockup
 			dScene.add( dModel );
 
