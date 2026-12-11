@@ -10,7 +10,7 @@ let detections = [];
 let captured = null;
 let canvasElement;
 let generationBusy = false;
-let pendingTaskId;
+let pendingTask;
 
 // update the camera and generation messages independently
 const byId = (id) => document.getElementById(id);
@@ -134,18 +134,17 @@ function captureObject(detection) {
 
 // submit the captured image and wait for a model
 byId("btnGen").addEventListener("click", async () => {
-  if (generationBusy || (!captured && !pendingTaskId)) return;
+  if (generationBusy || (!captured && !pendingTask)) return;
   generationBusy = true;
   byId("btnGen").disabled = true;
   try {
     // resume an existing task after a temporary polling or save error
-    if (!pendingTaskId) {
+    if (!pendingTask) {
       setResult("Sending to Meshy…");
       const task = await apiRequest(`${API}/image-to-3d`, {
         method: "POST",
         body: JSON.stringify({
           image_url: captured.image,
-          detected_object: captured.label,
           ai_model: "meshy-t2",
           target_polycount: LOW_POLY,
           should_texture: true,
@@ -154,10 +153,10 @@ byId("btnGen").addEventListener("click", async () => {
           target_formats: ["glb"],
         }),
       });
-      if (!task.id) throw new Error("Meshy did not return a task ID.");
-      pendingTaskId = task.id;
+      if (!task.id || !task.token) throw new Error("The server did not return a generation task.");
+      pendingTask = task;
     }
-    await pollTask(pendingTaskId);
+    await pollTask(pendingTask);
   } catch (error) {
     showFailure(error);
   }
@@ -176,22 +175,23 @@ async function apiRequest(url, options = {}) {
 }
 
 // poll until meshy finishes, then open the shop only after mongodb confirms the save
-async function pollTask(id) {
+async function pollTask(task) {
   try {
-    const taskUrl = `${API}/tasks/${encodeURIComponent(id)}`;
-    const task = await apiRequest(taskUrl);
-    if (task.status === "SUCCEEDED") {
+    const taskUrl = `${API}/tasks/${encodeURIComponent(task.id)}`;
+    const headers = { "X-Generation-Token": task.token };
+    const result = await apiRequest(taskUrl, { headers });
+    if (result.status === "SUCCEEDED") {
       setResult("Saving your head…");
-      const saved = await apiRequest(taskUrl + "/save", { method: "POST" });
+      const saved = await apiRequest(taskUrl + "/save", { method: "POST", headers });
       window.location.assign(saved.shop_url);
       return;
     }
-    if (["FAILED", "CANCELED", "EXPIRED"].includes(task.status)) {
-      pendingTaskId = undefined;
-      throw new Error(task.task_error?.message || "Meshy could not generate the model.");
+    if (["FAILED", "CANCELED", "EXPIRED"].includes(result.status)) {
+      pendingTask = undefined;
+      throw new Error(result.task_error?.message || "Meshy could not generate the model.");
     }
-    setResult(`Generating… ${task.progress || 0}%`);
-    window.setTimeout(() => pollTask(id), 5000);
+    setResult(`Generating… ${result.progress || 0}%`);
+    window.setTimeout(() => pollTask(task), 5000);
   } catch (error) {
     showFailure(error);
   }
@@ -203,7 +203,7 @@ function showFailure(error) {
   generationBusy = false;
   const message = error instanceof TypeError ? "Could not reach the app server." : error.message;
   setResult(message);
-  byId("btnGen").textContent = pendingTaskId ? "Retry" : "Generate 3D";
+  byId("btnGen").textContent = pendingTask ? "Retry" : "Generate 3D";
   byId("btnGen").disabled = false;
 }
 

@@ -56,14 +56,16 @@ const server = http.createServer(async (req, res) => {
     // let flask manage task ownership, generation, and model storage
     const task = /^\/api\/tasks\/[\w-]+(\/save)?$/.exec(url.pathname);
     const start = req.method === "POST" && url.pathname === "/api/image-to-3d";
-    if (start || (task && req.method === (task[1] ? "POST" : "GET"))) {
+    const logActivity = req.method === "POST" && url.pathname === "/log";
+    if (start || logActivity || (task && req.method === (task[1] ? "POST" : "GET"))) {
       const r = await fetch("http://127.0.0.1:1111" + url.pathname, {
         method: req.method,
         headers: {
           "Content-Type": "application/json",
           "X-Shop-Visitor-IP": req.socket.remoteAddress,
+          ...(start ? {} : { "X-Generation-Token": req.headers["x-generation-token"] || "" }),
         },
-        body: start ? await readBody(req) : undefined,
+        body: start || logActivity ? await readBody(req) : undefined,
       });
       return send(res, r.status, await r.text(), r.headers.get("content-type") || "application/json");
     }
@@ -86,6 +88,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && (
       url.pathname === "/api/shop-head.glb" ||
       url.pathname === "/api/shop-heads" ||
+      /^\/api\/shop-heads\/[^/]+\/clicks$/.test(url.pathname) ||
       /^\/api\/shop-heads\/(?:[^/]+\/)?[^/]+\/model\.glb$/.test(url.pathname)
     )) {
       const r = await fetch("http://127.0.0.1:1111" + url.pathname);

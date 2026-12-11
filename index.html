@@ -165,7 +165,9 @@
 
 		// record clicks in the visitor profile.
 		addEventListener("click", () => {
-			log("clicks").catch(error => console.error(error));
+			log("clicks")
+				.then(() => window.dispatchEvent(new Event("click-count-saved")))
+				.catch(error => console.error(error));
 		}, { capture: true });
 
 		// count a tab leave when the document becomes hidden
@@ -193,6 +195,7 @@
 		import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 		import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
+		const HEAD_COUNT = 30;
 		const HEAD_SIZE = 0.25;       // base size of each head in world units
 		const SPEED = 0.1;            // same as 0.0001 * date.now() in the original, per second
 		const NEAR_DISTANCE = 1.2;    // how far from the camera a hovered head comes to rest
@@ -213,6 +216,7 @@
 		// track the visible scene separately from its picking scene
 		let camera, scene, pickingScene, renderer, pickingTexture;
 		let headRecords = [];
+		let activeClickCounter;
 		let mouseX = 0, mouseY = 0;
 		let windowHalfX = window.innerWidth / 2;
 		let windowHalfY = window.innerHeight / 2;
@@ -304,22 +308,25 @@
 			}
 			statusEl.remove();
 
-			headRecords.forEach( ( { template }, modelIndex ) => {
+			// repeat the available profiles until all head positions are filled
+			for ( let index = 0; index < HEAD_COUNT; index ++ ) {
+				const modelIndex = index % headRecords.length;
+				const { template } = headRecords[ modelIndex ];
 				const object = SkeletonUtils.clone( template );
 				const baseScale = 2 + Math.random();
 				object.scale.setScalar( baseScale );
 				scene.add( object );
 
-				// match each visitor head to its color coded picker
-				const id = modelIndex + 1; // 0 is reserved for "nothing"
+				// give each copy a unique picker while keeping its visitor index
+				const id = index + 1; // 0 is reserved for "nothing"
 				const picker = makePicker( template, id );
 				pickingScene.add( picker );
 
-				// stagger the orbit so every visitor has a separate head
+				// spread the copies evenly around the orbit
 				const head = {
 					object, picker, modelIndex, baseScale,
 					z: -Math.random() * 2,
-					t: modelIndex * Math.PI * 2 / headRecords.length,
+					t: index * Math.PI * 2 / HEAD_COUNT,
 					angle: Math.random() * Math.PI * 2,
 					spin: ( Math.random() - 0.5 ) * 1.2,
 					pull: 0,
@@ -328,7 +335,7 @@
 				};
 				heads.push( head );
 				pickingData.set( id, head );
-			} );
+			}
 
 			// use document movement for parallax and canvas movement for picking
 			document.addEventListener( 'mousemove', onDocumentMouseMove );
@@ -754,6 +761,7 @@
 
 			if ( push && location.hash ) history.pushState( null, '', location.pathname + location.search );
 			cameFromShop = false;
+			stopClickCounter();
 
 			// hide the detail view from assistive technology as well
 			detailEl.classList.remove( 'open' );
@@ -794,11 +802,44 @@
 			return typeof storedValue === 'string' ? storedValue : JSON.stringify( storedValue, null, 2 );
 		}
 
+		// refresh only the visible visitor's click count from mongodb
+		async function refreshClickCount( counter ) {
+			if ( ! counter || document.hidden ) return;
+			counter.request?.abort();
+			const controller = new AbortController();
+			counter.request = controller;
+			try {
+				const path = '/api/shop-heads/' + encodeURIComponent( counter.record.ip ) + '/clicks';
+				const response = await fetch( path, { signal: controller.signal } );
+				if ( ! response.ok ) throw new Error( 'Click count unavailable.' );
+				const { clicks } = await response.json();
+				if ( activeClickCounter === counter && counter.request === controller ) {
+					counter.record.fields.clicks = clicks;
+					counter.detail.textContent = String( clicks );
+				}
+			} catch ( error ) {
+				if ( ! controller.signal.aborted ) console.error( error );
+			} finally {
+				if ( counter.request === controller ) counter.request = null;
+			}
+		}
+
+		function stopClickCounter() {
+			if ( ! activeClickCounter ) return;
+			clearInterval( activeClickCounter.timer );
+			activeClickCounter.request?.abort();
+			activeClickCounter = null;
+		}
+
+		window.addEventListener( 'click-count-saved', () => refreshClickCount( activeClickCounter ) );
+		document.addEventListener( 'visibilitychange', () => refreshClickCount( activeClickCounter ) );
+
 		// populate the panel and replace the current detail model
 		function showInfo( i ) {
 
+			stopClickCounter();
 			const record = headRecords[ i ];
-			const values = { 'ip address': record.ip, ...record.fields };
+			const values = { 'ip address': record.ip, clicks: 0, ...record.fields };
 			const fields = $( 'head-fields' );
 			fields.replaceChildren();
 
@@ -811,6 +852,14 @@
 				detail.textContent = formatVisitorValue( key, value, record.fields.timezone );
 				row.append( label, detail );
 				fields.append( row );
+				if ( key === 'clicks' ) {
+					const counter = { record, detail };
+					activeClickCounter = counter;
+					counter.timer = setInterval( () => {
+						if ( ! counter.request ) refreshClickCount( counter );
+					}, 3000 );
+					refreshClickCount( counter );
+				}
 			}
 
 			// the model itself, with its own materials, shown large and facing you

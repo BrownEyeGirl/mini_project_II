@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,8 @@ from flask import Flask, Response, jsonify, redirect, request, send_from_directo
 from flask_pymongo import PyMongo
 from gridfs import GridFSBucket
 from gridfs.errors import NoFile
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from pymongo.errors import DocumentTooLarge, OperationFailure
 
 # load settings from the project directory
 ROOT = Path(__file__).resolve().parent
@@ -50,7 +53,9 @@ mongo = PyMongo(app, serverSelectionTimeoutMS=5000)
 MESHY_API = "https://api.meshy.ai/openapi/v2"
 TASK_ID = re.compile(r"[a-zA-Z0-9_-]{1,100}")
 MAX_IMAGE_BODY = 20 * 1024 * 1024
-MAX_GLB_BYTES = 64 * 1024 * 1024
+MAX_GLB_BYTES = 16 * 1024 * 1024
+GENERATED_HEAD = "models.generated"
+RENDER = os.getenv("RENDER") == "true"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -64,7 +69,13 @@ meshy_opener = build_opener(NoRedirect())
 def visitor_ip(*, proxied=False):
     # apply the test ip only to requests from the local machine.
     address = ip_address(request.remote_addr)
-    if proxied and address.is_loopback:
+    if RENDER:
+        # render's public edge sets the client ip before forwarding the request
+        try:
+            address = ip_address(request.headers.get("CF-Connecting-IP"))
+        except ValueError:
+            pass
+    elif proxied and address.is_loopback:
         # the local node server replaces this header with its connection address
         try:
             address = ip_address(request.headers.get("X-Shop-Visitor-IP"))
@@ -205,20 +216,17 @@ def meshy_request(path, payload=None):
 
 @app.post("/api/image-to-3d")
 def start_generation():
-    # accept the camera crop and save the generation activity under the request ip
+    # register the visitor with the existing sardines stats before requesting a head
     request.max_content_length = MAX_IMAGE_BODY
     payload = request.get_json(silent=True)
     image = payload.get("image_url") if isinstance(payload, dict) else None
     if not isinstance(image, str) or not image.startswith("data:image/jpeg;base64,"):
         return jsonify(message="Capture an image before generating."), 400
-    label = payload.pop("detected_object", "")
-    label = label.strip()[:100] if isinstance(label, str) else ""
+    payload.pop("detected_object", None)
     ip = visitor_ip(proxied=True)
+    if mongo.db.sardines.find_one({"_id": ip, GENERATED_HEAD: {"$exists": True}}, {"_id": 1}):
+        return jsonify(message="This IP address already has a generated head in the gallery."), 409
     register_visitor(ip)
-    update_visitor(ip, **{
-        "$inc": {"generations_requested": 1},
-        "$set": {"last_detected_object": label, "last_generation_requested_at": datetime.now(timezone.utc)},
-    })
 
     try:
         task = meshy_request("/image-to-3d", payload)
@@ -227,12 +235,24 @@ def start_generation():
             raise ValueError("Meshy did not return a valid task ID.")
     except ValueError as exc:
         return jsonify(message=str(exc)), 502
-    mongo.db.generation_tasks.insert_one({"_id": task_id, "ip": ip})
-    return jsonify(id=task_id), 202
+    return jsonify(id=task_id, token=generation_tokens().dumps([ip, task_id])), 202
+
+
+def generation_tokens():
+    # keep task ownership in a signed token instead of a database record
+    key = os.getenv("MESHY_API_KEY")
+    return URLSafeTimedSerializer(key, salt="shop-generation") if key else None
 
 
 def owns_task(ip, task_id):
-    return TASK_ID.fullmatch(task_id) and mongo.db.generation_tasks.find_one({"_id": task_id, "ip": ip})
+    token = request.headers.get("X-Generation-Token")
+    signer = generation_tokens()
+    if not signer or not token or not TASK_ID.fullmatch(task_id):
+        return False
+    try:
+        return signer.loads(token, max_age=86400) == [ip, task_id]
+    except BadSignature:
+        return False
 
 
 @app.get("/api/tasks/<task_id>")
@@ -256,7 +276,7 @@ def download_generated_glb(url):
     with meshy_opener.open(url, timeout=30) as response:
         data = response.read(MAX_GLB_BYTES + 1)
     if len(data) > MAX_GLB_BYTES:
-        raise ValueError("The generated GLB exceeds the 64 MB upload limit.")
+        raise ValueError("The generated GLB is too large to store in the visitor record.")
     if len(data) < 12 or struct.unpack_from("<4sII", data) != (b"glTF", 2, len(data)):
         raise ValueError("Meshy did not return a valid GLB file.")
     return data
@@ -267,12 +287,16 @@ def save_generation(task_id):
     ip = visitor_ip(proxied=True)
     if not owns_task(ip, task_id):
         return jsonify(message="Generation task not found."), 404
-    field = f"models.{task_id}"
     owner = {"_id": ip}
     shop_url = "/index.html"
+    filename = task_id + ".glb"
+    existing = mongo.db.sardines.find_one(owner, {f"{GENERATED_HEAD}.filename": 1}) or {}
+    saved = existing.get("models", {}).get("generated")
     # a repeated save can return the existing model even if the upstream link expired
-    if mongo.db.sardines.find_one({**owner, field: {"$exists": True}}, {"_id": 1}):
-        return jsonify(shop_url=shop_url)
+    if saved:
+        if saved.get("filename") == filename:
+            return jsonify(shop_url=shop_url)
+        return jsonify(message="This IP address already has a generated head in the gallery."), 409
 
     try:
         task = meshy_request("/tasks/" + task_id)
@@ -284,20 +308,25 @@ def save_generation(task_id):
         message = str(exc) if isinstance(exc, ValueError) else "Could not download the generated GLB."
         return jsonify(message=message), 502
 
-    # store large glbs outside the visitor document and publish the reference atomically
-    bucket = GridFSBucket(mongo.db, bucket_name="head_assets")
-    file_id = bucket.upload_from_stream(task_id + ".glb", data, metadata={"ip": ip, "task_id": task_id})
-    result = mongo.db.sardines.update_one(
-        {**owner, field: {"$exists": False}},
-        {"$set": {
-            field: {"file_id": file_id, "uploaded_at": datetime.now(timezone.utc)},
-            "featured_head": task_id,
-        }},
-    )
+    # publish one generated head per ip using the existing inline model fields
+    try:
+        result = mongo.db.sardines.update_one(
+            {**owner, GENERATED_HEAD: {"$exists": False}},
+            {"$set": {GENERATED_HEAD: {
+                "data": data,
+                "filename": filename,
+                "content_type": "model/gltf-binary",
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "uploaded_at": datetime.now(timezone.utc),
+            }}},
+        )
+    except (DocumentTooLarge, OperationFailure) as exc:
+        if isinstance(exc, OperationFailure) and exc.code != 10334:
+            raise
+        return jsonify(message="The generated GLB is too large to store in the visitor record."), 413
     if not result.modified_count:
-        bucket.delete(file_id)
-        if not mongo.db.sardines.find_one({**owner, field: {"$exists": True}}, {"_id": 1}):
-            return jsonify(message="The visitor profile could not be updated."), 409
+        if not mongo.db.sardines.find_one({**owner, f"{GENERATED_HEAD}.filename": filename}, {"_id": 1}):
+            return jsonify(message="The visitor profile could not be updated or already has a generated head."), 409
     return jsonify(shop_url=shop_url), 201 if result.modified_count else 200
 
 
@@ -313,7 +342,7 @@ def head_info():
     # give every visitor one entry, including visitors who have no model yet
     for profile in mongo.db.sardines.find().sort("_id"):
         models = profile.get("models") or {}
-        head_id = profile.get("featured_head")
+        head_id = "generated" if "generated" in models else profile.get("featured_head")
         if head_id not in models:
             head_id = next(
                 (key for key, model in models.items()
@@ -366,8 +395,19 @@ def log():
         return jsonify(error="Unknown event."), 400
 
     # increment only the counter for the validated event
-    update_visitor(visitor_ip(), **{"$inc": {event: 1}})
+    update_visitor(visitor_ip(proxied=True), **{"$inc": {event: 1}})
     return "", 204
+
+
+@app.get("/api/shop-heads/<owner_ip>/clicks")
+def head_clicks(owner_ip):
+    # read only the counter, without loading the visitor's model data
+    visitor = mongo.db.sardines.find_one({"_id": owner_ip}, {"clicks": 1, "_id": 0})
+    if visitor is None:
+        return jsonify(error="Visitor not found."), 404
+    response = jsonify(clicks=visitor.get("clicks", 0))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 # return visitor activity and live server measurements
@@ -466,5 +506,5 @@ def create_entry():
 
 # start the development server only when this file is run directly
 if __name__ == "__main__":
-    app.run(host="0.0.0.0" if os.getenv("RENDER") == "true" else "127.0.0.1",
+    app.run(host="0.0.0.0" if RENDER else "127.0.0.1",
             port=int(os.getenv("PORT", "1111")))
