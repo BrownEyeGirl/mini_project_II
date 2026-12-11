@@ -11,7 +11,7 @@
 		/* load the local font for the site title */
 		@font-face {
 			font-family: 'Bristol';
-			src: url('{{ url_for("font") }}') format('opentype');
+			src: url('{{ url_for("static", filename="bristol/Bristol.otf") }}') format('opentype');
 			font-display: block;
 		}
 		:root {
@@ -29,7 +29,7 @@
 	<!-- run the camera detector without showing a preview in the gallery -->
 	<script src="https://cdn.jsdelivr.net/npm/p5@2.4.0/lib/p5.min.js" defer></script>
 	<script src="https://unpkg.com/ml5@1.5.1/dist/ml5.min.js" defer></script>
-	<script src="{{ url_for('camera_sketch') }}" defer></script>
+	<script src="{{ url_for('static', filename='p5ml.js') }}" defer></script>
 	<style>
 		/* shared colors and typography */
 		:root {
@@ -42,6 +42,13 @@
 		html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; color: var(--ink); }
 		canvas { display: block; }
 		button { font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+		.gallery-footer {
+			display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px;
+		}
+		.gallery-footer p { flex: 1 1 480px; margin: 0; }
+		.gallery-footer nav { display: flex; gap: 14px; margin-left: auto; }
+		.gallery-footer a { color: inherit; font-size: 14px; line-height: 24px; }
 
 		/* ---------- shop (floating heads) ---------- */
 		#shop { position: fixed; inset: 0; transition: opacity .35s ease; }
@@ -134,7 +141,13 @@
 	<h1 id="site-title">are we sharing too much?</h1>
 
 	<!-- place the visitor notice outside the two views -->
-	<p class="visitor-notice">This project saves click and tab activity for existing visitor profiles. If you allow camera access, the gallery detects objects locally and saves the results to your profile. Opening a head uses its saved detections to generate an AI roast.</p>
+	<footer class="visitor-notice gallery-footer">
+		<p>This project saves click and tab activity for existing visitor profiles. If you allow camera access, the gallery detects objects locally and saves the results to your profile. Opening a head uses its saved detections to generate an AI roast.</p>
+		<nav aria-label="Revisit pages">
+			<a href="{{ url_for('welcome') }}">Welcome</a>
+			<a href="{{ url_for('intro') }}">Intro</a>
+		</nav>
+	</footer>
 
 	<!-- shop: the floating heads -->
 	<div id="shop">

@@ -101,7 +101,7 @@ const server = http.createServer(async (req, res) => {
     // look up the requested file in the static route list
     if (req.method === "GET" && Object.hasOwn(staticFiles, url.pathname)) {
       const [file, type] = staticFiles[url.pathname];
-      return send(res, 200, fs.readFileSync(path.join(__dirname, file)), type);
+      return send(res, 200, fs.readFileSync(path.join(__dirname, "static", file)), type);
     }
 
     send(res, 404, { message: "Not found" });

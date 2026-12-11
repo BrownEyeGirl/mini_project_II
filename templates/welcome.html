@@ -143,8 +143,8 @@
       try {
 
         const [ left, right ] = await Promise.all( [
-          loader.loadAsync( '/head1.glb' ),
-          loader.loadAsync( '/head2.glb' ),
+          loader.loadAsync( {{ url_for('static', filename='heads/head1.glb') | tojson }} ),
+          loader.loadAsync( {{ url_for('static', filename='heads/head2.glb') | tojson }} ),
         ] );
         heads.push( { group: normalize( left.scene ), side: - 1 } );
         heads.push( { group: normalize( right.scene ), side: 1 } );

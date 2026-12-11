@@ -38,7 +38,7 @@ except ValueError as exc:
     raise ValueError("TEST_VISITOR_IP must be a valid IPv4 or IPv6 address.") from exc
 
 # select the database from the same configuration as the connection uri
-app = Flask(__name__, template_folder=str(ROOT))
+app = Flask(__name__)
 mongo_uri = os.getenv("MONGODB_URI", "").strip()
 database_name = os.getenv("DATABASE_NAME", "").strip()
 if not mongo_uri or not database_name:
@@ -153,7 +153,7 @@ def health():
 # serve the welcome page at its short url
 @app.get("/welcome")
 def welcome():
-    return redirect_if_saved_head() or render_template("welcome.html")
+    return render_template("welcome.html")
 
 
 # serve the camera from either intro address
@@ -161,13 +161,13 @@ def welcome():
 # serve the camera page at its short url
 @app.get("/intro")
 def intro():
-    return redirect_if_saved_head() or render_template("intro.html")
+    return render_template("intro.html")
 
 
 # serve the browser camera and generation script
 @app.get("/p5ml.js")
 def camera_sketch():
-    return send_from_directory(ROOT, "p5ml.js", mimetype="text/javascript")
+    return send_from_directory(app.static_folder, "p5ml.js", mimetype="text/javascript")
 
 
 # render the gallery template
@@ -388,7 +388,7 @@ def save_generation(task_id):
 # serve the two welcome head assets
 @app.get("/<any(head1.glb,head2.glb):filename>")
 def welcome_head(filename):
-    return send_from_directory(ROOT / "heads", filename, mimetype="model/gltf-binary")
+    return send_from_directory(Path(app.static_folder) / "heads", filename, mimetype="model/gltf-binary")
 
 
 def saved_head_id(profile):
@@ -455,7 +455,7 @@ def shop_head(owner_ip, head_id):
 # expose the local font used for the shop title
 @app.get("/bristol/Bristol.otf")
 def font():
-    return send_from_directory(ROOT / "bristol", "Bristol.otf")
+    return send_from_directory(Path(app.static_folder) / "bristol", "Bristol.otf")
 
 
 # count supported visitor activity events
