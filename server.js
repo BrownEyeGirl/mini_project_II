@@ -49,16 +49,25 @@ async function meshy(res, method, apiPath, body) {
 
 // expose only these project files
 const staticFiles = {
-  "/": ["index2.html", "text/html; charset=utf-8"],
+  "/intro.html": ["intro.html", "text/html; charset=utf-8"],
   "/index.html": ["index.html", "text/html; charset=utf-8"],
-  "/index2.html": ["index2.html", "text/html; charset=utf-8"],
   "/p5ml.js": ["p5ml.js", "text/javascript; charset=utf-8"],
+  "/head1.glb": ["head1.glb", "model/gltf-binary"],
+  "/head2.glb": ["head2.glb", "model/gltf-binary"],
+  "/head3.glb": ["head3.glb", "model/gltf-binary"],
+  "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
 
 const server = http.createServer(async (req, res) => {
   // parse the request path and query parameters together
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
+    // open the intro from the root or the previous camera page address
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index2.html")) {
+      res.writeHead(302, { Location: "/intro.html", "Cache-Control": "no-store" });
+      return res.end();
+    }
+
     // start an image to 3d task
     if (req.method === "POST" && url.pathname === "/api/image-to-3d") {
       return await meshy(res, "POST", "/image-to-3d", await readBody(req));

@@ -31,9 +31,21 @@
   /* indicate when generation is unavailable */
   button:disabled { opacity: .3; cursor: not-allowed; }
   a { color: #fff; }
+  /* leave room above the panels for the shop link */
+  .shop-nav { padding: 8px 16px 0; }
+  .shop-link { display: inline-grid; width: 44px; height: 44px; place-items: center; }
+  .shop-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  main { min-height: calc(100vh - 52px); }
 </style>
 </head>
 <body>
+<nav class="shop-nav" aria-label="Shop">
+  <a class="shop-link" href="index.html" aria-label="Close intro and open the shop">
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <path d="M4 4l12 12M16 4L4 16" />
+    </svg>
+  </a>
+</nav>
 <main>
   <div class="box">
     <!-- mount the live camera above the capture controls -->
