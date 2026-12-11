@@ -102,7 +102,7 @@
 		}
 		.panel { position: relative; border: 1px solid var(--line); border-radius: 2px; }
 		/* let long values such as checksums wrap inside the info panel */
-		.info-title { margin: 0; padding: 18px 36px; font-size: 26px; font-weight: 500; }
+		.info-title { margin: 0; padding: 18px 36px; font-size: 26px; font-weight: 500; text-transform: none; }
 		.info-scroll { max-height: 50vh; overflow: auto; }
 		.visitor-details { border-top: 1px solid var(--line); padding: 12px clamp(16px, 4vw, 36px); }
 		.visitor-details h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
@@ -155,7 +155,7 @@
 			<!-- use a separate canvas for the blurred backdrop -->
 			<canvas id="blur"></canvas>
 			<div class="panel">
-				<h2 class="info-title">Info</h2>
+				<h2 class="info-title" id="head-info-title">Info</h2>
 				<!-- fill the panel with the selected head's visitor profile -->
 				<div class="info-scroll">
 					<section class="visitor-details" aria-labelledby="visitor-details-title">
@@ -896,9 +896,11 @@
 			stopClickCounter();
 			const record = headRecords[ i ];
 			loadProfilePrompt( record.ip );
-			// put the name first when the generated head has one
+			// use the saved name as the title when it is available
 			const { name, ...profile } = record.fields;
-			const values = { ...( name ? { name } : {} ), 'ip address': record.ip, clicks: 0, ...profile };
+			const displayName = typeof name === 'string' ? name.trim() : '';
+			$( 'head-info-title' ).textContent = displayName.replace( /\p{L}/u, letter => letter.toUpperCase() ) || 'Info';
+			const values = { 'ip address': record.ip, clicks: 0, ...profile };
 			const fields = $( 'head-fields' );
 			fields.replaceChildren();
 
@@ -917,7 +919,7 @@
 					activeClickCounter = counter;
 					counter.timer = setInterval( () => {
 						if ( ! counter.request ) refreshClickCount( counter );
-					}, 3000 );
+					}, 1000 );
 					refreshClickCount( counter );
 				}
 			}
