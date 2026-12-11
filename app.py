@@ -507,4 +507,4 @@ def create_entry():
 # start the development server only when this file is run directly
 if __name__ == "__main__":
     app.run(host="0.0.0.0" if RENDER else "127.0.0.1",
-            port=int(os.getenv("PORT", "1111")))
+            port=int(os.getenv("PORT", "1100")))

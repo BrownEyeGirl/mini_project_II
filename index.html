@@ -195,7 +195,7 @@
 		import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 		import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
-		const HEAD_COUNT = 30;
+		const HEAD_COUNT = 90;
 		const HEAD_SIZE = 0.25;       // base size of each head in world units
 		const SPEED = 0.1;            // same as 0.0001 * date.now() in the original, per second
 		const NEAR_DISTANCE = 1.2;    // how far from the camera a hovered head comes to rest
@@ -313,7 +313,8 @@
 				const modelIndex = index % headRecords.length;
 				const { template } = headRecords[ modelIndex ];
 				const object = SkeletonUtils.clone( template );
-				const baseScale = 2 + Math.random();
+				object.position.set( Math.random() * 10 - 5, Math.random() * 10 - 5, Math.random() * 10 - 5 );
+				const baseScale = Math.random() * 2 + 1;
 				object.scale.setScalar( baseScale );
 				scene.add( object );
 
@@ -322,11 +323,11 @@
 				const picker = makePicker( template, id );
 				pickingScene.add( picker );
 
-				// spread the copies evenly around the orbit
+				// give each copy its own depth and offset along the original path
 				const head = {
-					object, picker, modelIndex, baseScale,
-					z: -Math.random() * 2,
-					t: index * Math.PI * 2 / HEAD_COUNT,
+					object, picker, index, modelIndex, baseScale,
+					z: object.position.z,
+					t: 0,
 					angle: Math.random() * Math.PI * 2,
 					spin: ( Math.random() - 0.5 ) * 1.2,
 					pull: 0,
@@ -478,10 +479,10 @@
 
 				const obj = head.object;
 
-				// keep the looping path inside the visible area on narrow screens
+				// derive separate horizontal and vertical phases for each copy
 				pathPos.set(
-					0.9 * Math.min( camera.aspect, 1.6 ) * Math.cos( head.t ),
-					0.8 * Math.sin( head.t ),
+					5 * Math.cos( head.t + head.index ),
+					5 * Math.sin( head.t + head.index * 1.1 ),
 					head.z
 				);
 				spinQuat.setFromAxisAngle( Y_AXIS, head.angle );

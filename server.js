@@ -9,6 +9,7 @@ const path = require("node:path");
 try { process.loadEnvFile(path.join(__dirname, ".env")); } catch {}
 // use the configured port for local development
 const PORT = process.env.PORT || 3000;
+const FLASK_ORIGIN = "http://127.0.0.1:1100";
 const ASSET_HOST = "assets.meshy.ai";
 const MAX_BODY = 20 * 1024 * 1024; // captured images are sent as data urls
 
@@ -58,7 +59,7 @@ const server = http.createServer(async (req, res) => {
     const start = req.method === "POST" && url.pathname === "/api/image-to-3d";
     const logActivity = req.method === "POST" && url.pathname === "/log";
     if (start || logActivity || (task && req.method === (task[1] ? "POST" : "GET"))) {
-      const r = await fetch("http://127.0.0.1:1111" + url.pathname, {
+      const r = await fetch(FLASK_ORIGIN + url.pathname, {
         method: req.method,
         headers: {
           "Content-Type": "application/json",
@@ -91,7 +92,7 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/shop-heads\/[^/]+\/clicks$/.test(url.pathname) ||
       /^\/api\/shop-heads\/(?:[^/]+\/)?[^/]+\/model\.glb$/.test(url.pathname)
     )) {
-      const r = await fetch("http://127.0.0.1:1111" + url.pathname);
+      const r = await fetch(FLASK_ORIGIN + url.pathname);
       res.setHeader("Cache-Control", "no-store");
       return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get("content-type"));
     }
@@ -102,7 +103,7 @@ const server = http.createServer(async (req, res) => {
       const body = fs.readFileSync(path.join(__dirname, file));
       if (file === "intro.html" || file === "index.html") {
         // send the actual connection address to the local visitor logger
-        fetch("http://127.0.0.1:1111/api/visit", {
+        fetch(FLASK_ORIGIN + "/api/visit", {
           method: "POST",
           headers: { "X-Shop-Visitor-IP": req.socket.remoteAddress },
         }).then(response => {
