@@ -35,22 +35,21 @@ const readBody = (req) => new Promise((resolve, reject) => {
 
 // expose only these project files
 const staticFiles = {
-  "/intro.html": ["intro.html", "text/html; charset=utf-8"],
-  "/index.html": ["index.html", "text/html; charset=utf-8"],
   "/p5ml.js": ["p5ml.js", "text/javascript; charset=utf-8"],
   "/head1.glb": ["heads/head1.glb", "model/gltf-binary"],
   "/head2.glb": ["heads/head2.glb", "model/gltf-binary"],
   "/head3.glb": ["heads/head3.glb", "model/gltf-binary"],
   "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
+const pagePaths = new Set(["/welcome", "/welcome.html", "/intro", "/intro.html", "/index.html"]);
 
 const server = http.createServer(async (req, res) => {
   // parse the request path and query parameters together
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
-    // open the intro from the root
+    // open the welcome page from the root
     if (req.method === "GET" && url.pathname === "/") {
-      res.writeHead(302, { Location: "/intro.html", "Cache-Control": "no-store" });
+      res.writeHead(302, { Location: "/welcome", "Cache-Control": "no-store" });
       return res.end();
     }
 
@@ -85,14 +84,17 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, Buffer.from(await r.arrayBuffer()), "model/gltf-binary");
     }
 
-    // fetch head information or model data from the local flask server
+    // let flask render pages and serve head information and models
     if (req.method === "GET" && (
+      pagePaths.has(url.pathname) ||
       url.pathname === "/api/shop-head.glb" ||
       url.pathname === "/api/shop-heads" ||
       /^\/api\/shop-heads\/[^/]+\/clicks$/.test(url.pathname) ||
       /^\/api\/shop-heads\/(?:[^/]+\/)?[^/]+\/model\.glb$/.test(url.pathname)
     )) {
-      const r = await fetch(FLASK_ORIGIN + url.pathname);
+      const r = await fetch(FLASK_ORIGIN + url.pathname + url.search, {
+        headers: { "X-Shop-Visitor-IP": req.socket.remoteAddress },
+      });
       res.setHeader("Cache-Control", "no-store");
       return send(res, r.status, Buffer.from(await r.arrayBuffer()), r.headers.get("content-type"));
     }
@@ -100,17 +102,7 @@ const server = http.createServer(async (req, res) => {
     // look up the requested file in the static route list
     if (req.method === "GET" && Object.hasOwn(staticFiles, url.pathname)) {
       const [file, type] = staticFiles[url.pathname];
-      const body = fs.readFileSync(path.join(__dirname, file));
-      if (file === "intro.html" || file === "index.html") {
-        // send the actual connection address to the local visitor logger
-        fetch(FLASK_ORIGIN + "/api/visit", {
-          method: "POST",
-          headers: { "X-Shop-Visitor-IP": req.socket.remoteAddress },
-        }).then(response => {
-          if (!response.ok) console.error("Visitor registration failed:", response.status);
-        }).catch(error => console.error("Visitor registration failed:", error.message));
-      }
-      return send(res, 200, body, type);
+      return send(res, 200, fs.readFileSync(path.join(__dirname, file)), type);
     }
 
     send(res, 404, { message: "Not found" });

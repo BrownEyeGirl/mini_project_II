@@ -1,14 +1,12 @@
-<!DOCTYPE html>
-<html lang="en">
-<!-- group the page metadata and sketch dependencies in the head -->
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Camera → 3D</title>
+{% extends "index.html" %}
+
+{% block page_title %}Camera → 3D{% endblock %}
+
+{% block page_head %}
 <!-- load the camera libraries before the local sketch -->
 <script src="https://cdn.jsdelivr.net/npm/p5@2.4.0/lib/p5.min.js"></script>
 <script src="https://unpkg.com/ml5@1.5.1/dist/ml5.min.js"></script>
-<script src="./p5ml.js" defer></script>
+<script src="{{ url_for('camera_sketch') }}" defer></script>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #000; color: #fff; font: 14px/1.5 system-ui, sans-serif; }
@@ -32,10 +30,11 @@
   .shop-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .visitor-notice { margin: 0; padding: 0 16px 12px; }
 </style>
-</head>
-<body>
+{% endblock %}
+
+{% block page_body %}
 <nav class="shop-nav" aria-label="Shop">
-  <a class="shop-link" href="index.html" aria-label="Close intro and open the shop">
+  <a class="shop-link" href="{{ url_for('index') }}" aria-label="Close intro and open the shop">
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
       <path d="M4 4l12 12M16 4L4 16" />
     </svg>
@@ -55,6 +54,4 @@
   </div>
 </main>
 <p class="visitor-notice">This project records visits by IP address and uses ipwho.is for approximate location and network details. Generating sends your capture to Meshy and saves the resulting head to your visitor profile.</p>
-
-</body>
-</html>
+{% endblock %}

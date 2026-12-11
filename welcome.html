@@ -1,0 +1,226 @@
+{% extends "index.html" %}
+
+{% block page_title %}Welcome{% endblock %}
+
+{% block page_head %}
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #ffffff; color: #111; }
+    canvas { display: block; position: fixed; inset: 0; }
+
+    /* title across the top, same as the shop page */
+    #site-title {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+      height: 104px; display: flex; align-items: center; justify-content: center;
+      pointer-events: none; margin: 0; white-space: nowrap;
+      font-family: 'Bristol', cursive; font-size: 36px; font-weight: normal; line-height: 1;
+    }
+    @media (max-width: 900px) { #site-title { font-size: 30px; height: 70px; } }
+
+    #status {
+      position: fixed; bottom: 32px; left: 0; right: 0; text-align: center;
+      font: 14px/1.5 system-ui, sans-serif; color: #555;
+    }
+
+    /* centre: just the words, no box */
+    #welcome {
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
+      width: min(420px, 40vw); text-align: center;
+      font-family: 'Bristol', cursive; font-weight: normal;
+    }
+    #welcome label { display: block; font-size: clamp(26px, 3.2vw, 44px); line-height: 1.1; margin-bottom: 22px; }
+    .row { display: flex; align-items: baseline; justify-content: center; gap: 14px; }
+    #name {
+      width: 100%; min-width: 0; font: inherit; font-size: clamp(18px, 1.8vw, 24px); color: inherit;
+      background: transparent; border: 0; padding: 4px 2px;
+      outline: none; text-align: center;
+    }
+    #name::placeholder { color: #111; opacity: .3; }
+    #enter {
+      font: inherit; font-size: clamp(18px, 1.8vw, 24px); color: inherit; background: none;
+      border: 0; padding: 4px 0; cursor: pointer; white-space: nowrap;
+    }
+    #enter:hover { opacity: .5; }
+    #name:focus-visible { outline: 1px solid currentColor; }
+
+    @media (max-width: 700px) {
+      #welcome { width: 80vw; }
+    }
+  </style>
+{% endblock %}
+
+{% block page_body %}
+  <h1 id="site-title">are we sharing too much?</h1>
+  <div id="status">Loading heads…</div>
+
+  <form id="welcome" action="{{ url_for('intro') }}" autocomplete="off">
+    <label for="name">enter your name</label>
+    <div class="row">
+      <input id="name" placeholder="your name" maxlength="40" required>
+      <button id="enter" type="submit">[ enter → ]</button>
+    </div>
+  </form>
+
+  <script>
+    // keep the form usable while the models load
+    const form = document.getElementById('welcome');
+    const nameInput = document.getElementById('name');
+    form.addEventListener('submit', event => {
+      const name = nameInput.value.trim();
+      if (!name) {
+        event.preventDefault();
+        nameInput.focus();
+        return;
+      }
+      try { localStorage.setItem('visitorName', name); } catch {}
+    });
+  </script>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+    // =====================================================================
+    //  settings
+    // =====================================================================
+    const LEFT_HEAD = '/head1.glb';
+    const RIGHT_HEAD = '/head3.glb';
+    const HEAD_HEIGHT = 0.6;     // head size as a share of the screen height
+    const SIDE_OFFSET = 0.6;     // how far out the heads sit (0 = centre, 1 = screen edge)
+    const LOOK_AMOUNT = 0.45;    // how much the heads turn to follow the cursor
+
+    // ---------------------------------------------------------------------
+
+    const renderer = new THREE.WebGLRenderer( { antialias: true } );
+    renderer.setPixelRatio( Math.min( window.devicePixelRatio, 2 ) );
+    renderer.setSize( window.innerWidth, window.innerHeight );
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    document.body.prepend( renderer.domElement );
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color( 0xffffff );
+    scene.environment = new THREE.PMREMGenerator( renderer ).fromScene( new RoomEnvironment(), 0.04 ).texture;
+    scene.add( new THREE.HemisphereLight( 0xffffff, 0xcccccc, 0.5 ) );
+    const key = new THREE.DirectionalLight( 0xffffff, 1.2 );
+    key.position.set( 2, 3, 4 );
+    scene.add( key );
+
+    const camera = new THREE.PerspectiveCamera( 32, window.innerWidth / window.innerHeight, 0.05, 50 );
+    camera.position.set( 0, 0, 5 );
+
+    // center a model and scale it so its largest side is 1 unit
+    function normalize( root ) {
+
+      const box = new THREE.Box3().setFromObject( root );
+      const dims = box.getSize( new THREE.Vector3() );
+      const center = box.getCenter( new THREE.Vector3() );
+      const s = 1 / Math.max( dims.x, dims.y, dims.z );
+      root.position.sub( center ).multiplyScalar( s );
+      root.scale.multiplyScalar( s );
+      const wrapper = new THREE.Group();
+      wrapper.add( root );
+      return wrapper;
+
+    }
+
+    const heads = [];   // { group, side: -1 | 1 }
+
+    async function load() {
+
+      const loader = new GLTFLoader();
+      try {
+
+        const [ left, right ] = await Promise.all( [ loader.loadAsync( LEFT_HEAD ), loader.loadAsync( RIGHT_HEAD ) ] );
+        heads.push( { group: normalize( left.scene ), side: - 1 } );
+        heads.push( { group: normalize( right.scene ), side: 1 } );
+        heads.forEach( ( h ) => scene.add( h.group ) );
+        document.getElementById( 'status' ).remove();
+        layout();
+
+      } catch ( err ) {
+
+        console.error( err );
+        document.getElementById( 'status' ).textContent = 'Could not load the welcome heads.';
+
+      }
+
+    }
+
+    // place the heads so they sit at the same spot on any screen size
+    function layout() {
+
+      const w = window.innerWidth, h = window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize( w, h );
+
+      const halfH = Math.tan( THREE.MathUtils.degToRad( camera.fov / 2 ) ) * camera.position.z;
+      const halfW = halfH * camera.aspect;
+      const narrow = w < 700;
+
+      for ( const head of heads ) {
+
+        // on phones: one head above the words, one below
+        const size = halfH * 2 * ( narrow ? 0.3 : HEAD_HEIGHT );
+        head.group.scale.setScalar( size );
+        head.home = narrow
+          ? new THREE.Vector3( 0, head.side * halfH * 0.58, 0 )
+          : new THREE.Vector3( head.side * halfW * SIDE_OFFSET, 0, 0 );
+        head.group.position.copy( head.home );
+
+      }
+
+    }
+    window.addEventListener( 'resize', layout );
+
+    // heads turn gently toward the cursor
+    const mouse = new THREE.Vector2();
+    window.addEventListener( 'pointermove', ( e ) => {
+
+      mouse.set( ( e.clientX / window.innerWidth ) * 2 - 1, - ( e.clientY / window.innerHeight ) * 2 + 1 );
+
+    } );
+
+    const clock = new THREE.Clock();
+    const target = new THREE.Vector3();
+
+    renderer.setAnimationLoop( () => {
+
+      const t = clock.getElapsedTime();
+      const halfH = Math.tan( THREE.MathUtils.degToRad( camera.fov / 2 ) ) * camera.position.z;
+      const halfW = halfH * camera.aspect;
+
+      for ( const head of heads ) {
+
+        if ( ! head.home ) continue;
+        const g = head.group;
+        // where the cursor is, in the heads' plane
+        target.set( mouse.x * halfW, mouse.y * halfH, 0 );
+        const dx = target.x - head.home.x, dy = target.y - head.home.y;
+        const wantY = THREE.MathUtils.clamp( dx / halfW, - 1, 1 ) * LOOK_AMOUNT;
+        const wantX = THREE.MathUtils.clamp( - dy / halfH, - 1, 1 ) * LOOK_AMOUNT * 0.5;
+        g.rotation.y += ( wantY - g.rotation.y ) * 0.06;
+        g.rotation.x += ( wantX - g.rotation.x ) * 0.06;
+        // slow breathing bob, out of step between the two heads
+        g.position.y = head.home.y + Math.sin( t * 0.9 + head.side ) * halfH * 0.012;
+
+      }
+
+      renderer.render( scene, camera );
+
+    } );
+
+    load();
+
+  </script>
+{% endblock %}

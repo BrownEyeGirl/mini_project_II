@@ -2,8 +2,17 @@
 <html lang="en">
 <head>
 	<meta charset="utf-8">
-	<title>Shop</title>
+	<title>{% block page_title %}Shop{% endblock %}</title>
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<style>
+		/* load the local font for the site title */
+		@font-face {
+			font-family: 'Bristol';
+			src: url('{{ url_for("font") }}') format('opentype');
+			font-display: block;
+		}
+	</style>
+	{% block page_head %}
 	<!-- open the font connections early -->
 	<link rel="preconnect" href="https://fonts.googleapis.com">
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -44,12 +53,6 @@
 
 		/* ---------- title across the top (both pages) ---------- */
 		
-		/* load the local font for the site title */
-		@font-face {
-			font-family: 'Bristol';
-			src: url('/bristol/Bristol.otf') format('opentype');
-			font-display: block;
-		}
 		/* just the letters on top of the page, no box behind them; the heads float behind it */
 		#site-title {
 			position: fixed; top: 0; left: 0; right: 0; z-index: 10;
@@ -59,6 +62,13 @@
 			font-family: 'Bristol', cursive; font-size: 36px; font-weight: normal;
 			line-height: 1; margin: 0; white-space: nowrap;
 		}
+
+		/* keep the welcome and camera links above the gallery canvas */
+		.gallery-nav {
+			position: fixed; top: 0; left: 16px; z-index: 11; height: 104px;
+			display: flex; align-items: center; gap: 14px; font: 14px var(--ui);
+		}
+		.gallery-nav a { color: inherit; padding: 6px 0; }
 
 		/* small thin x, centred on the title's line and lined up with the panel's right edge */
 		#close {
@@ -107,15 +117,22 @@
 		@media (max-width: 900px) {
 			html, body { overflow: auto; }
 			#site-title { font-size: 30px; height: 70px; }
+			.gallery-nav { top: 67px; height: auto; }
 			#detail { position: absolute; min-height: 100%; grid-template-columns: 1fr; padding: 90px 18px 24px; gap: 12px; }
 			.viewer { height: 52vh; }
 			.panel-wrap { justify-self: stretch; }
 			#close { right: 14px; top: 35px; }
 		}
 	</style>
+	{% endblock %}
 </head>
 <body>
+{% block page_body %}
 	<h1 id="site-title">are we sharing too much?</h1>
+	<nav class="gallery-nav" aria-label="Site navigation">
+		<a href="{{ url_for('welcome') }}">Welcome</a>
+		<a href="{{ url_for('intro') }}">Intro</a>
+	</nav>
 
 	<!-- place the visitor notice outside the two views -->
 	<p class="visitor-notice">This project saves click and tab activity by IP address and uses ipwho.is for approximate location and network details.</p>
@@ -249,7 +266,6 @@
 			// aim the shop camera toward the center of the floating models
 			camera = new THREE.PerspectiveCamera( 60, window.innerWidth / window.innerHeight, 0.01, 100 );
 			camera.position.z = 3;
-			camera.focalLength = 3;
 
 			scene = new THREE.Scene();
 			scene.background = new THREE.Color( 0xffffff );
@@ -277,7 +293,7 @@
 
 			try {
 				// pair each ip with its saved model or the shared placeholder
-				const response = await fetch( '/api/shop-heads' );
+				const response = await fetch( {{ url_for('head_info') | tojson }} );
 				if ( ! response.ok ) throw new Error( 'Head information is unavailable.' );
 				const records = await response.json();
 				if ( ! records.length ) {
@@ -901,5 +917,6 @@
 
 		}
 	</script>
+{% endblock %}
 </body>
 </html>

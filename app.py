@@ -14,7 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import psutil
 from bson.json_util import dumps
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, redirect, request, send_from_directory
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_from_directory, url_for
 from flask_pymongo import PyMongo
 from gridfs import GridFSBucket
 from gridfs.errors import NoFile
@@ -33,7 +33,7 @@ except ValueError as exc:
     raise ValueError("TEST_VISITOR_IP must be a valid IPv4 or IPv6 address.") from exc
 
 # select the database from the same configuration as the connection uri
-app = Flask(__name__)
+app = Flask(__name__, template_folder=str(ROOT))
 mongo_uri = os.getenv("MONGODB_URI", "").strip()
 database_name = os.getenv("DATABASE_NAME", "").strip()
 if not mongo_uri or not database_name:
@@ -150,9 +150,9 @@ def read_visitor(ip):
 
 
 @app.get("/")
-def open_intro():
-    # redirect each visit to the canonical intro address
-    response = redirect("/intro.html")
+def open_welcome():
+    # open the welcome page from the root
+    response = redirect(url_for("welcome"))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -162,10 +162,16 @@ def health():
     return "ok", 200
 
 
+@app.get("/welcome.html")
+@app.get("/welcome")
+def welcome():
+    return render_visitor_page("welcome.html")
+
+
 @app.get("/intro.html")
+@app.get("/intro")
 def intro():
-    register_visitor(visitor_ip())
-    return send_from_directory(ROOT, "intro.html")
+    return render_visitor_page("intro.html")
 
 
 @app.get("/p5ml.js")
@@ -176,8 +182,12 @@ def camera_sketch():
 # record the visit before serving the shop
 @app.get("/index.html")
 def index():
-    register_visitor(visitor_ip())
-    return send_from_directory(ROOT, "index.html")
+    return render_visitor_page("index.html")
+
+
+def render_visitor_page(template):
+    register_visitor(visitor_ip(proxied=True))
+    return render_template(template)
 
 
 @app.post("/api/visit")
@@ -460,20 +470,6 @@ def location():
     if fields:
         update_visitor(ip, **{"$set": fields})
     return "", 204
-
-
-# the visit interpretation route is currently disabled
-# @app.get("/prompt")
-# def prompt():
-#     # a short interpretation for the artwork, based on the stored activity.
-#     info = read_visitor(visitor_ip())
-#     if info["tab_leaves"]:
-#         message = "Your attention seems divided. You left this tab and came back."
-#     elif info["clicks"] > 1:
-#         message = "You seem curious. You keep looking for something to click."
-#     else:
-#         message = "One click is enough for the shop to start making assumptions."
-#     return message, {"Cache-Control": "no-store"}
 
 
 # validate and save a submitted name and message
