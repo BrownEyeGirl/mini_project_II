@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import psutil
@@ -31,10 +31,21 @@ except ValueError as exc:
 
 # select the database from the same configuration as the connection uri
 app = Flask(__name__)
-app.config["MONGO_URI"] = (
-    f"{os.environ['MONGODB_URI']}/{os.environ['DATABASE_NAME']}?retryWrites=true&w=majority"
+mongo_uri = os.getenv("MONGODB_URI", "").strip()
+database_name = os.getenv("DATABASE_NAME", "").strip()
+if not mongo_uri or not database_name:
+    raise RuntimeError("Set MONGODB_URI and DATABASE_NAME in the server environment.")
+
+# accept the standard atlas uri with an existing database path or query string
+uri = urlsplit(mongo_uri)
+options = parse_qsl(uri.query, keep_blank_values=True)
+configured_options = {name.lower() for name, _ in options}
+options.extend(
+    (name, value) for name, value in (("retryWrites", "true"), ("w", "majority"))
+    if name.lower() not in configured_options
 )
-mongo = PyMongo(app)
+app.config["MONGO_URI"] = urlunsplit(uri._replace(path="/" + quote(database_name, safe=""), query=urlencode(options)))
+mongo = PyMongo(app, serverSelectionTimeoutMS=5000)
 
 MESHY_API = "https://api.meshy.ai/openapi/v2"
 TASK_ID = re.compile(r"[a-zA-Z0-9_-]{1,100}")
@@ -133,6 +144,11 @@ def open_intro():
     response = redirect("/intro.html")
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.get("/healthz")
+def health():
+    return "ok", 200
 
 
 @app.get("/intro.html")
@@ -450,4 +466,5 @@ def create_entry():
 
 # start the development server only when this file is run directly
 if __name__ == "__main__":
-    app.run(port=int(os.getenv("PORT", "1111")))
+    app.run(host="0.0.0.0" if os.getenv("RENDER") == "true" else "127.0.0.1",
+            port=int(os.getenv("PORT", "1111")))
