@@ -1,16 +1,22 @@
 import json
 import os
+import re
 import shutil
+import struct
 from datetime import datetime, timezone
 from ipaddress import ip_address
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import psutil
 from bson.json_util import dumps
 from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from flask_pymongo import PyMongo
+from gridfs import GridFSBucket
+from gridfs.errors import NoFile
 
 # load settings from the project directory
 ROOT = Path(__file__).resolve().parent
@@ -30,23 +36,72 @@ app.config["MONGO_URI"] = (
 )
 mongo = PyMongo(app)
 
+MESHY_API = "https://api.meshy.ai/openapi/v2"
+TASK_ID = re.compile(r"[a-zA-Z0-9_-]{1,100}")
+MAX_IMAGE_BODY = 20 * 1024 * 1024
+MAX_GLB_BYTES = 64 * 1024 * 1024
 
-def visitor_ip():
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+meshy_opener = build_opener(NoRedirect())
+
+
+def visitor_ip(*, proxied=False):
     # apply the test ip only to requests from the local machine.
     address = ip_address(request.remote_addr)
+    if proxied and address.is_loopback:
+        # the local node server replaces this header with its connection address
+        try:
+            address = ip_address(request.headers.get("X-Shop-Visitor-IP"))
+        except ValueError:
+            pass
+    address = getattr(address, "ipv4_mapped", None) or address
     if address.is_loopback and TEST_VISITOR_IP is not None:
         return str(TEST_VISITOR_IP)
     return str(address)
 
 
-def update_visitor(ip, **updates):
+def update_visitor(ip, *, initial_fields=None, **updates):
     # mongodb's unique _id groups visits by ip. atomic increments preserve simultaneous events.
-    mongo.db.sardines.update_one(
+    return mongo.db.sardines.update_one(
         {"_id": ip},
         # preserve the original timestamp for returning visitors
-        {"$setOnInsert": {"first_visit": datetime.now(timezone.utc).isoformat()}, **updates},
+        {"$setOnInsert": {
+            "first_visit": datetime.now(timezone.utc).isoformat(),
+            **(initial_fields or {}),
+        }, **updates},
         upsert=True,
     )
+
+
+def register_visitor(ip):
+    result = update_visitor(ip, initial_fields={"clicks": 0, "tab_leaves": 0})
+    returning = result.upserted_id is None
+    if returning:
+        profile = mongo.db.sardines.find_one({"_id": ip}, {"timezone": 1}) or {}
+        if profile.get("timezone"):
+            return
+
+    # backfill the timezone on returning profiles without changing their saved location
+    try:
+        fields = lookup_visitor_location(ip)
+    except (OSError, ValueError):
+        app.logger.info("Visitor location lookup unavailable.")
+        return
+    if returning:
+        zone = (fields or {}).get("timezone")
+        if zone:
+            mongo.db.sardines.update_one(
+                {"_id": ip, "timezone": {"$in": [None, ""]}},
+                {"$set": {"timezone": zone}},
+            )
+        return
+    if fields:
+        update_visitor(ip, **{"$set": fields})
 
 
 def read_visitor(ip):
@@ -63,6 +118,7 @@ def read_visitor(ip):
         "city": visitor.get("city"),
         "region": visitor.get("region"),
         "org": visitor.get("org"),
+        "timezone": visitor.get("timezone"),
         # report memory and disk capacity in decimal gigabytes
         "ram_free_gb": round(ram.available / 1e9, 1),
         "ram_total_gb": round(ram.total / 1e9, 1),
@@ -81,6 +137,7 @@ def open_intro():
 
 @app.get("/intro.html")
 def intro():
+    register_visitor(visitor_ip())
     return send_from_directory(ROOT, "intro.html")
 
 
@@ -92,27 +149,163 @@ def camera_sketch():
 # record the visit before serving the shop
 @app.get("/index.html")
 def index():
-    update_visitor(visitor_ip())
+    register_visitor(visitor_ip())
     return send_from_directory(ROOT, "index.html")
+
+
+@app.post("/api/visit")
+def record_visit():
+    register_visitor(visitor_ip(proxied=True))
+    return "", 204
+
+
+def meshy_request(path, payload=None):
+    key = os.getenv("MESHY_API_KEY")
+    if not key:
+        raise ValueError("The Meshy API key is missing.")
+    upstream = Request(
+        MESHY_API + path,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    try:
+        with meshy_opener.open(upstream, timeout=25) as response:
+            task = json.load(response)
+            if not isinstance(task, dict):
+                raise ValueError("Meshy returned an unexpected task response.")
+            return task
+    except HTTPError as exc:
+        if 400 <= exc.code < 500:
+            try:
+                error = json.loads(exc.read(16384))
+                if isinstance(error, dict) and isinstance(error.get("message"), str):
+                    raise ValueError(error["message"]) from exc
+            except json.JSONDecodeError:
+                pass
+        raise ValueError(f"Meshy returned HTTP {exc.code}.") from exc
+    except OSError as exc:
+        raise ValueError("Could not reach Meshy.") from exc
+
+
+@app.post("/api/image-to-3d")
+def start_generation():
+    # accept the camera crop and save the generation activity under the request ip
+    request.max_content_length = MAX_IMAGE_BODY
+    payload = request.get_json(silent=True)
+    image = payload.get("image_url") if isinstance(payload, dict) else None
+    if not isinstance(image, str) or not image.startswith("data:image/jpeg;base64,"):
+        return jsonify(message="Capture an image before generating."), 400
+    label = payload.pop("detected_object", "")
+    label = label.strip()[:100] if isinstance(label, str) else ""
+    ip = visitor_ip(proxied=True)
+    register_visitor(ip)
+    update_visitor(ip, **{
+        "$inc": {"generations_requested": 1},
+        "$set": {"last_detected_object": label, "last_generation_requested_at": datetime.now(timezone.utc)},
+    })
+
+    try:
+        task = meshy_request("/image-to-3d", payload)
+        task_id = task.get("id")
+        if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+            raise ValueError("Meshy did not return a valid task ID.")
+    except ValueError as exc:
+        return jsonify(message=str(exc)), 502
+    mongo.db.generation_tasks.insert_one({"_id": task_id, "ip": ip})
+    return jsonify(id=task_id), 202
+
+
+def owns_task(ip, task_id):
+    return TASK_ID.fullmatch(task_id) and mongo.db.generation_tasks.find_one({"_id": task_id, "ip": ip})
+
+
+@app.get("/api/tasks/<task_id>")
+def generation_status(task_id):
+    if not owns_task(visitor_ip(proxied=True), task_id):
+        return jsonify(message="Generation task not found."), 404
+    try:
+        task = meshy_request("/tasks/" + task_id)
+    except ValueError as exc:
+        return jsonify(message=str(exc)), 502
+    return jsonify(status=task.get("status"), progress=task.get("progress"), task_error=task.get("task_error"))
+
+
+def download_generated_glb(url):
+    # accept only a signed model url returned by meshy and reject redirects
+    if not isinstance(url, str):
+        raise ValueError("Meshy did not return a GLB model.")
+    target = urlsplit(url)
+    if target.scheme != "https" or target.netloc != "assets.meshy.ai":
+        raise ValueError("Meshy returned an unexpected model URL.")
+    with meshy_opener.open(url, timeout=30) as response:
+        data = response.read(MAX_GLB_BYTES + 1)
+    if len(data) > MAX_GLB_BYTES:
+        raise ValueError("The generated GLB exceeds the 64 MB upload limit.")
+    if len(data) < 12 or struct.unpack_from("<4sII", data) != (b"glTF", 2, len(data)):
+        raise ValueError("Meshy did not return a valid GLB file.")
+    return data
+
+
+@app.post("/api/tasks/<task_id>/save")
+def save_generation(task_id):
+    ip = visitor_ip(proxied=True)
+    if not owns_task(ip, task_id):
+        return jsonify(message="Generation task not found."), 404
+    field = f"models.{task_id}"
+    owner = {"_id": ip}
+    shop_url = "/index.html"
+    # a repeated save can return the existing model even if the upstream link expired
+    if mongo.db.sardines.find_one({**owner, field: {"$exists": True}}, {"_id": 1}):
+        return jsonify(shop_url=shop_url)
+
+    try:
+        task = meshy_request("/tasks/" + task_id)
+        if task.get("status") != "SUCCEEDED":
+            return jsonify(message="The GLB is not ready to save."), 409
+        model_urls = (task.get("output") or {}).get("model_urls") or {}
+        data = download_generated_glb(model_urls.get("glb"))
+    except (OSError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "Could not download the generated GLB."
+        return jsonify(message=message), 502
+
+    # store large glbs outside the visitor document and publish the reference atomically
+    bucket = GridFSBucket(mongo.db, bucket_name="head_assets")
+    file_id = bucket.upload_from_stream(task_id + ".glb", data, metadata={"ip": ip, "task_id": task_id})
+    result = mongo.db.sardines.update_one(
+        {**owner, field: {"$exists": False}},
+        {"$set": {
+            field: {"file_id": file_id, "uploaded_at": datetime.now(timezone.utc)},
+            "featured_head": task_id,
+        }},
+    )
+    if not result.modified_count:
+        bucket.delete(file_id)
+        if not mongo.db.sardines.find_one({**owner, field: {"$exists": True}}, {"_id": 1}):
+            return jsonify(message="The visitor profile could not be updated."), 409
+    return jsonify(shop_url=shop_url), 201 if result.modified_count else 200
 
 
 # restrict the model route to the three shop assets
 @app.get("/<any(head1.glb,head2.glb,head3.glb):filename>")
 def model(filename):
-    return send_from_directory(ROOT, filename, mimetype="model/gltf-binary")
+    return send_from_directory(ROOT / "heads", filename, mimetype="model/gltf-binary")
 
 
 @app.get("/api/shop-heads")
 def head_info():
     heads = []
-    # associate each model with the visitor document that contains it
-    for profile in mongo.db.sardines.find({"models": {"$type": "object"}}).sort("_id"):
-        owner_ip = profile["_id"]
-        fields = {key: value for key, value in profile.items() if key not in ("_id", "models")}
-        for head_id, model in sorted(profile["models"].items()):
-            data = model.get("data") if isinstance(model, dict) else None
-            if isinstance(data, bytes) and data:
-                heads.append({"id": head_id, "ip": owner_ip, "fields": fields})
+    # give every visitor one entry, including visitors who have no model yet
+    for profile in mongo.db.sardines.find().sort("_id"):
+        models = profile.get("models") or {}
+        head_id = profile.get("featured_head")
+        if head_id not in models:
+            head_id = next(
+                (key for key, model in models.items()
+                 if isinstance(model, dict) and (model.get("data") or model.get("file_id"))),
+                None,
+            )
+        fields = {key: value for key, value in profile.items() if key not in ("_id", "models", "featured_head")}
+        heads.append({"id": head_id, "ip": profile["_id"], "fields": fields})
     return Response(dumps(heads), mimetype="application/json", headers={"Cache-Control": "no-store"})
 
 
@@ -127,7 +320,15 @@ def shop_head(owner_ip, head_id):
     # look up the model under its owner so ids can repeat across profiles
     profile = mongo.db.sardines.find_one({"_id": owner_ip}, {"models": 1}) or {}
     model = (profile.get("models") or {}).get(head_id)
-    data = model.get("data") if isinstance(model, dict) else None
+    data = None
+    if isinstance(model, dict):
+        data = model.get("data")
+        if model.get("file_id"):
+            try:
+                with GridFSBucket(mongo.db, bucket_name="head_assets").open_download_stream(model["file_id"]) as asset:
+                    data = asset.read()
+            except NoFile:
+                pass
     if not isinstance(data, bytes) or not data:
         return jsonify(error="The shop head is missing from MongoDB."), 404
     return Response(data, mimetype="model/gltf-binary", headers={"Cache-Control": "no-store"})
@@ -162,9 +363,7 @@ def info_route():
     return response
 
 
-@app.post("/location")
-def location():
-    ip = visitor_ip()
+def lookup_visitor_location(ip):
     address = ip_address(ip)
     # use the visitor address directly when it is public
     if address.is_global:
@@ -174,25 +373,36 @@ def location():
         lookup_url = "https://ipwho.is/"
     else:
         # skip lookups for private addresses other than loopback
-        return "", 204
+        return None
 
     # limit how long the upstream location request can block
-    try:
-        with urlopen(lookup_url, timeout=5) as response:
-            data = json.load(response)
-    except (OSError, ValueError):
-        return jsonify(error="Location lookup unavailable."), 502
+    with urlopen(lookup_url, timeout=5) as response:
+        data = json.load(response)
 
     # check the service result before saving fields
-    if not data.get("success"):
-        return jsonify(error="Location lookup unavailable."), 502
+    if not isinstance(data, dict) or not data.get("success"):
+        raise ValueError("Location lookup unavailable.")
 
-    # resolve these fields on the server so a browser cannot assign them to an ip.
-    update_visitor(ip, **{"$set": {
+    fields = {
         "city": data.get("city"),
         "region": data.get("region"),
         "org": (data.get("connection") or {}).get("org"),
-    }})
+    }
+    zone = (data.get("timezone") or {}).get("id")
+    if isinstance(zone, str) and zone:
+        fields["timezone"] = zone
+    return fields
+
+
+@app.post("/location")
+def location():
+    ip = visitor_ip()
+    try:
+        fields = lookup_visitor_location(ip)
+    except (OSError, ValueError):
+        return jsonify(error="Location lookup unavailable."), 502
+    if fields:
+        update_visitor(ip, **{"$set": fields})
     return "", 204
 
 

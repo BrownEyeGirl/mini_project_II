@@ -1,7 +1,6 @@
-/* ml5 coco-ssd p5 sketch plus app ui. meshy requests go through server.js. */
+/* ml5 coco-ssd camera sketch and generation controls. */
 // set the target polycount and preview zoom
 const LOW_POLY = 300;
-const ZOOM = 2;
 const API = "/api";
 
 // share the latest camera and capture state across sketch callbacks
@@ -10,6 +9,8 @@ let detector;
 let detections = [];
 let captured = null;
 let canvasElement;
+let generationBusy = false;
+let pendingTaskId;
 
 // update the camera and generation messages independently
 const byId = (id) => document.getElementById(id);
@@ -127,34 +128,36 @@ function captureObject(detection) {
   // use the same encoded image for the thumbnail and the request
   captured = { image: output.toDataURL("image/jpeg", 0.92), label: detection.label };
   byId("thumb").src = captured.image;
-  byId("btnGen").disabled = false;
+  byId("btnGen").disabled = generationBusy;
   setStatus(`Captured: ${detection.label}`);
 }
 
 // submit the captured image and wait for a model
 byId("btnGen").addEventListener("click", async () => {
-  // wait for a capture before starting generation
-  if (!captured) return;
+  if (generationBusy || (!captured && !pendingTaskId)) return;
+  generationBusy = true;
   byId("btnGen").disabled = true;
-  setResult("Sending to Meshy…");
   try {
-    const task = await apiRequest(`${API}/image-to-3d`, {
-      method: "POST",
-      // send the crop and request a textured glb
-      body: JSON.stringify({
-        image_url: captured.image,
-        ai_model: "meshy-t2",
-        target_polycount: LOW_POLY,
-        should_texture: true,
-        // use the detected label to guide texture generation
-        texture_model: "meshy-7",
-        texture_prompt: `a realistic ${captured.label}`,
-        target_formats: ["glb"],
-      }),
-    });
-    // start polling only after receiving a task id
-    if (!task.id) throw new Error("Meshy did not return a task ID.");
-    await pollTask(task.id);
+    // resume an existing task after a temporary polling or save error
+    if (!pendingTaskId) {
+      setResult("Sending to Meshy…");
+      const task = await apiRequest(`${API}/image-to-3d`, {
+        method: "POST",
+        body: JSON.stringify({
+          image_url: captured.image,
+          detected_object: captured.label,
+          ai_model: "meshy-t2",
+          target_polycount: LOW_POLY,
+          should_texture: true,
+          texture_model: "meshy-7",
+          texture_prompt: `a realistic ${captured.label}`,
+          target_formats: ["glb"],
+        }),
+      });
+      if (!task.id) throw new Error("Meshy did not return a task ID.");
+      pendingTaskId = task.id;
+    }
+    await pollTask(pendingTaskId);
   } catch (error) {
     showFailure(error);
   }
@@ -172,32 +175,21 @@ async function apiRequest(url, options = {}) {
   return data;
 }
 
-// check task progress until the generation ends
+// poll until meshy finishes, then open the shop only after mongodb confirms the save
 async function pollTask(id) {
   try {
-    const task = await apiRequest(`${API}/tasks/${encodeURIComponent(id)}`);
-    // load the preview as soon as the successful task provides a glb
+    const taskUrl = `${API}/tasks/${encodeURIComponent(id)}`;
+    const task = await apiRequest(taskUrl);
     if (task.status === "SUCCEEDED") {
-      const glb = task.output?.model_urls?.glb;
-      if (!glb) throw new Error("Meshy finished without returning a GLB model.");
-      await showModel(glb);
-      setResult("");
-      // offer the upstream download alongside the preview
-      const link = document.createElement("a");
-      link.href = glb;
-      link.target = "_blank";
-      link.rel = "noopener";
-      link.textContent = "Download GLB";
-      byId("result").append("Done · ", link);
-      // let the user generate another model after success
-      byId("btnGen").disabled = false;
+      setResult("Saving your head…");
+      const saved = await apiRequest(taskUrl + "/save", { method: "POST" });
+      window.location.assign(saved.shop_url);
       return;
     }
-    // treat canceled and failed tasks as final results
-    if (["FAILED", "CANCELED"].includes(task.status)) {
+    if (["FAILED", "CANCELED", "EXPIRED"].includes(task.status)) {
+      pendingTaskId = undefined;
       throw new Error(task.task_error?.message || "Meshy could not generate the model.");
     }
-    // update the progress display before scheduling the next check
     setResult(`Generating… ${task.progress || 0}%`);
     window.setTimeout(() => pollTask(id), 5000);
   } catch (error) {
@@ -205,43 +197,15 @@ async function pollTask(id) {
   }
 }
 
-// restore the generation button after a request fails
+// make the current task retryable without starting another generation
 function showFailure(error) {
   console.error(error);
-  setResult(error instanceof TypeError ? "Can't reach the app server. Check that server.js is running." : error.message);
+  generationBusy = false;
+  const message = error instanceof TypeError ? "Could not reach the app server." : error.message;
+  setResult(message);
+  byId("btnGen").textContent = pendingTaskId ? "Retry" : "Generate 3D";
   byId("btnGen").disabled = false;
 }
-
-// download the new preview and release the previous one
-async function showModel(url) {
-  const viewer = byId("viewer");
-  // use the local proxy to fetch the preview
-  const response = await fetch(`${API}/model?url=${encodeURIComponent(url)}`);
-  if (!response.ok) throw new Error(`Model preview download failed: HTTP ${response.status}`);
-  const blob = await response.blob();
-  // revoke the old object url before pointing the viewer at a new blob
-  if (viewer.src?.startsWith("blob:")) URL.revokeObjectURL(viewer.src);
-  viewer.src = URL.createObjectURL(blob);
-}
-
-// reset the framing whenever a new model loads
-byId("viewer").addEventListener("load", () => {
-  const viewer = byId("viewer");
-  viewer.fieldOfView = "auto";
-  viewer.cameraOrbit = "auto auto auto";
-  viewer.jumpCameraToGoal();
-  // apply the extra zoom after the viewer has reset its field of view
-  requestAnimationFrame(() => {
-    viewer.fieldOfView = `${viewer.getFieldOfView() / ZOOM}deg`;
-    viewer.jumpCameraToGoal();
-  });
-});
-
-// keep the download available if the preview fails
-byId("viewer").addEventListener("error", (event) => {
-  console.error("model-viewer error:", event.detail);
-  setResult("The viewer couldn't display this model. Use Download GLB.");
-});
 
 // release the camera when leaving the page
 window.addEventListener("beforeunload", () => video?.elt.srcObject?.getTracks().forEach((track) => track.stop()));

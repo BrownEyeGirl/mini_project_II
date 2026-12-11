@@ -7,12 +7,8 @@ const path = require("node:path");
 
 // load local configuration before checking for the api key
 try { process.loadEnvFile(path.join(__dirname, ".env")); } catch {}
-const KEY = process.env.MESHY_API_KEY;
-if (!KEY) { console.error("MESHY_API_KEY is missing from .env"); process.exit(1); }
-
 // use the configured port for local development
 const PORT = process.env.PORT || 3000;
-const MESHY = "https://api.meshy.ai/openapi/v2";
 const ASSET_HOST = "assets.meshy.ai";
 const MAX_BODY = 20 * 1024 * 1024; // captured images are sent as data urls
 
@@ -36,25 +32,14 @@ const readBody = (req) => new Promise((resolve, reject) => {
   req.on("error", reject);
 });
 
-// forward a request to the meshy api with the server's key
-async function meshy(res, method, apiPath, body) {
-  const r = await fetch(MESHY + apiPath, {
-    method,
-    headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" },
-    body,
-  });
-  // keep the upstream status and response type for the browser
-  send(res, r.status, await r.text(), r.headers.get("content-type") || "application/json");
-}
-
 // expose only these project files
 const staticFiles = {
   "/intro.html": ["intro.html", "text/html; charset=utf-8"],
   "/index.html": ["index.html", "text/html; charset=utf-8"],
   "/p5ml.js": ["p5ml.js", "text/javascript; charset=utf-8"],
-  "/head1.glb": ["head1.glb", "model/gltf-binary"],
-  "/head2.glb": ["head2.glb", "model/gltf-binary"],
-  "/head3.glb": ["head3.glb", "model/gltf-binary"],
+  "/head1.glb": ["heads/head1.glb", "model/gltf-binary"],
+  "/head2.glb": ["heads/head2.glb", "model/gltf-binary"],
+  "/head3.glb": ["heads/head3.glb", "model/gltf-binary"],
   "/bristol/Bristol.otf": ["bristol/Bristol.otf", "font/otf"],
 };
 
@@ -68,15 +53,19 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    // start an image to 3d task
-    if (req.method === "POST" && url.pathname === "/api/image-to-3d") {
-      return await meshy(res, "POST", "/image-to-3d", await readBody(req));
-    }
-
-    // check a task's status
-    const task = url.pathname.match(/^\/api\/tasks\/([\w-]+)$/);
-    if (req.method === "GET" && task) {
-      return await meshy(res, "GET", `/tasks/${task[1]}`);
+    // let flask manage task ownership, generation, and model storage
+    const task = /^\/api\/tasks\/[\w-]+(\/save)?$/.exec(url.pathname);
+    const start = req.method === "POST" && url.pathname === "/api/image-to-3d";
+    if (start || (task && req.method === (task[1] ? "POST" : "GET"))) {
+      const r = await fetch("http://127.0.0.1:1111" + url.pathname, {
+        method: req.method,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Shop-Visitor-IP": req.socket.remoteAddress,
+        },
+        body: start ? await readBody(req) : undefined,
+      });
+      return send(res, r.status, await r.text(), r.headers.get("content-type") || "application/json");
     }
 
     // download a finished glb from meshy's file host and pass it on
@@ -107,7 +96,17 @@ const server = http.createServer(async (req, res) => {
     // look up the requested file in the static route list
     if (req.method === "GET" && Object.hasOwn(staticFiles, url.pathname)) {
       const [file, type] = staticFiles[url.pathname];
-      return send(res, 200, fs.readFileSync(path.join(__dirname, file)), type);
+      const body = fs.readFileSync(path.join(__dirname, file));
+      if (file === "intro.html" || file === "index.html") {
+        // send the actual connection address to the local visitor logger
+        fetch("http://127.0.0.1:1111/api/visit", {
+          method: "POST",
+          headers: { "X-Shop-Visitor-IP": req.socket.remoteAddress },
+        }).then(response => {
+          if (!response.ok) console.error("Visitor registration failed:", response.status);
+        }).catch(error => console.error("Visitor registration failed:", error.message));
+      }
+      return send(res, 200, body, type);
     }
 
     send(res, 404, { message: "Not found" });
